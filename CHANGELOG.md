@@ -4,10 +4,18 @@ All notable changes to Ferman DNS are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-05
+
+### Added
+- Authenticated denial of existence for signed zones: NXDOMAIN, NODATA (empty non-terminals included), wildcard answers and wildcard NODATA carry the NSEC or NSEC3 records and signatures a validator needs (RFC 4035 3.1.3, RFC 5155 7.2) (#7)
+- Referrals to unsigned children prove there is no DS, so validators treat the child as insecure instead of bogus
+- NSEC3 opt-out: closest provable encloser and the opt-out span for unsigned delegations that have no NSEC3 of their own
+- `tests/dnssec.sh` now also checks every kind of negative answer with Unbound, across NSEC, NSEC3 and NSEC3 opt-out zones, plus 600 mixed queries
+
 ## [0.7.0] - 2026-12-05
 
 ### Added
-- DNSSEC: serves zones signed elsewhere (ldns-signzone, dnssec-signzone, Knot, OpenDNSSEC). DS, DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM, CDS and CDNSKEY in zone files (#7)
+- DNSSEC: serves zones signed elsewhere (tested with ldns-signzone and BIND's dnssec-signzone). DS, DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM, CDS and CDNSKEY in zone files (#7)
 - Clients that set the DO bit get signatures with every answer and the DO bit echoed; clients that don't never see a DNSSEC record
 - Referrals to a signed child carry its DS and their signatures; DS queries are answered from the parent side of a delegation, even when Ferman serves the child too (RFC 4035 3.1.4.1)
 - AXFR sends signatures and NSEC3 records, so secondaries get the whole signed zone
@@ -65,6 +73,7 @@ First release.
 - `-check` to validate zones, `-version` to print the version
 - Hardened systemd unit, man page, and .deb and .rpm packages
 
+[0.8.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.8.0
 [0.7.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.7.0
 [0.6.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.6.0
 [0.5.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.5.0

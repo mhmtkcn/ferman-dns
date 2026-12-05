@@ -87,10 +87,12 @@ other type in RFC 3597 generic form
 \fB1h\fR and \fB1w\fR are understood. Each zone needs one SOA record and
 at least one NS record at its apex.
 .SH DNSSEC
-Zones signed by another tool (ldns\-signzone, dnssec\-signzone, Knot,
-OpenDNSSEC) are served as they are. Clients that set the DO bit get the
-signatures with every answer, the signed DS at referrals, and DS answers
-from the parent side of a delegation. Signatures are never checked or
+Zones signed by another tool (tested with ldns\-signzone and
+dnssec\-signzone) are served as they are. Clients that set the DO bit get the
+signatures with every answer, the signed DS at referrals, DS answers from
+the parent side of a delegation, and the NSEC or NSEC3 records (opt\-out
+included) that prove NXDOMAIN, NODATA, wildcard and unsigned\-delegation
+answers. Signatures are never checked or
 interpreted, so any algorithm works. Re\-sign zones before their
 signatures expire and reload with SIGHUP.
 .SH SIGNALS

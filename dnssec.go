@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha1"
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
@@ -205,6 +206,12 @@ func (z *zone) indexDNSSEC() error {
 			z.n3 = &nsec3Param{iter: binary.BigEndian.Uint16(d[2:]), salt: d[5 : 5+int(d[4])]}
 		}
 	}
+	if z.n3 == nil && len(z.nsec3) > 0 { // no NSEC3PARAM: take the chain's own parameters
+		d := z.nsec3[0].data
+		if d[0] == 1 && len(d) >= 5+int(d[4]) {
+			z.n3 = &nsec3Param{iter: binary.BigEndian.Uint16(d[2:]), salt: d[5 : 5+int(d[4])]}
+		}
+	}
 	n3sigs := map[string][]rr{}
 	for _, s := range z.dnssec {
 		if s.typ == typeRRSIG && covered(s) == typeNSEC3 {
@@ -246,10 +253,192 @@ func labels(n string) []string {
 	return strings.Split(n[:len(n)-1], ".")
 }
 
-// Denial of existence. Filled in by the NSEC and NSEC3 code; a zone with
-// neither gets no proofs.
+// ---------------------------------------------------------------- denial
 
-func (z *zone) noDS(cut string) []rr                         { return nil }
-func (z *zone) nxdomain(name, ce string) []rr                { return nil }
-func (z *zone) wildcardAnswer(name, ce string) []rr          { return nil }
-func (z *zone) nodata(name, owner string, qtype uint16) []rr { return nil }
+// Authenticated denial of existence (RFC 4035 3.1.3, RFC 5155 7.2): the
+// NSEC or NSEC3 records, with their signatures, that let a validator check
+// a negative answer. They come from the signer; Ferman only picks the right
+// ones. NSEC3 needs the owner names hashed, with SHA-1 as RFC 5155 defines.
+
+type proof struct {
+	z    *zone
+	out  []rr
+	seen map[string]bool
+}
+
+func (z *zone) proof() *proof { return &proof{z: z, seen: map[string]bool{}} }
+
+// nsecAt adds the NSEC record owned by name.
+func (p *proof) nsecAt(name string) bool {
+	set := p.z.recs[name][typeNSEC]
+	if len(set) == 0 {
+		return false
+	}
+	if !p.seen[name] {
+		p.seen[name] = true
+		p.out = p.z.withSigs(p.out, set, name, name, true)
+	}
+	return true
+}
+
+// nsecCover adds the NSEC record whose span covers name: the last owner
+// before it in canonical order, wrapping around to the end of the chain.
+func (p *proof) nsecCover(name string) {
+	ns := p.z.nsec
+	if len(ns) == 0 {
+		return
+	}
+	i := sort.Search(len(ns), func(i int) bool { return !canonicalLess(ns[i], name) }) - 1
+	if i < 0 {
+		i = len(ns) - 1
+	}
+	p.nsecAt(ns[i])
+}
+
+func (z *zone) hash(name string) string {
+	h := sha1.New()
+	h.Write(wireName(name))
+	h.Write(z.n3.salt)
+	d := h.Sum(nil)
+	for i := 0; i < int(z.n3.iter); i++ {
+		h.Reset()
+		h.Write(d)
+		h.Write(z.n3.salt)
+		d = h.Sum(d[:0])
+	}
+	return strings.ToLower(base32hex.EncodeToString(d))
+}
+
+func (p *proof) nsec3Add(n *nsec3Rec) {
+	if p.seen[n.name] {
+		return
+	}
+	p.seen[n.name] = true
+	p.out = append(p.out, n.rr)
+	p.out = append(p.out, n.sigs...)
+}
+
+// nsec3Match adds the NSEC3 record for name, if there is one.
+func (p *proof) nsec3Match(name string) bool {
+	h := p.z.hash(name)
+	n3 := p.z.nsec3
+	i := sort.Search(len(n3), func(i int) bool { return n3[i].hash >= h })
+	if i < len(n3) && n3[i].hash == h {
+		p.nsec3Add(&n3[i])
+		return true
+	}
+	return false
+}
+
+// nsec3Cover adds the NSEC3 record whose span covers name's hash.
+func (p *proof) nsec3Cover(name string) {
+	h := p.z.hash(name)
+	n3 := p.z.nsec3
+	i := sort.Search(len(n3), func(i int) bool { return n3[i].hash >= h }) - 1
+	if i < 0 {
+		i = len(n3) - 1
+	}
+	p.nsec3Add(&n3[i])
+}
+
+// closestEncloser adds the closest encloser proof for name (RFC 5155
+// 7.2.1): the NSEC3 matching the nearest ancestor that has one, and the one
+// covering the next name down. Under opt-out, empty non-terminals that lead
+// only to unsigned delegations have no NSEC3, so this is the closest
+// provable encloser. It returns that encloser.
+func (p *proof) closestEncloser(name string) string {
+	prev := ""
+	for n := name; ; n = parent(n) {
+		if p.nsec3Match(n) {
+			if prev != "" {
+				p.nsec3Cover(prev)
+			}
+			return n
+		}
+		if n == p.z.apex {
+			return n
+		}
+		prev = n
+	}
+}
+
+func wildcardOf(ce string) string {
+	if ce == "." {
+		return "*."
+	}
+	return "*." + ce
+}
+
+func (z *zone) nsec3ok() bool { return z.n3 != nil && len(z.nsec3) > 0 }
+
+// noDS proves that a delegation has no DS: the child is unsigned.
+func (z *zone) noDS(cut string) []rr {
+	p := z.proof()
+	switch {
+	case z.nsec3ok():
+		if !p.nsec3Match(cut) {
+			p.closestEncloser(cut) // opt-out: covered by an opt-out span
+		}
+	default:
+		p.nsecAt(cut)
+	}
+	return p.out
+}
+
+// nxdomain proves name does not exist and no wildcard could have made it.
+// ce is its closest encloser in the zone.
+func (z *zone) nxdomain(name, ce string) []rr {
+	p := z.proof()
+	switch {
+	case z.nsec3ok():
+		pce := p.closestEncloser(name)
+		p.nsec3Cover(wildcardOf(pce))
+	default:
+		p.nsecCover(name)
+		p.nsecCover(wildcardOf(ce))
+	}
+	return p.out
+}
+
+// wildcardAnswer proves the exact name does not exist, for an answer that
+// a wildcard at ce produced. The RRSIG label count tells the validator
+// which wildcard; the proof shows nothing closer matched.
+func (z *zone) wildcardAnswer(name, ce string) []rr {
+	p := z.proof()
+	switch {
+	case z.nsec3ok():
+		next := name
+		for parent(next) != ce {
+			next = parent(next)
+		}
+		p.nsec3Cover(next)
+	default:
+		p.nsecCover(name)
+	}
+	return p.out
+}
+
+// nodata proves name has no record of type qtype. owner differs from name
+// when the name came from a wildcard.
+func (z *zone) nodata(name, owner string, qtype uint16) []rr {
+	p := z.proof()
+	wild := owner != name
+	switch {
+	case z.nsec3ok():
+		if wild {
+			p.closestEncloser(name)
+			p.nsec3Match(owner)
+		} else if !p.nsec3Match(name) {
+			// an empty non-terminal or unsigned delegation left out by opt-out
+			p.closestEncloser(name)
+		}
+	default:
+		if wild {
+			p.nsecCover(name)
+			p.nsecAt(owner)
+		} else if !p.nsecAt(name) {
+			p.nsecCover(name) // empty non-terminal: no NSEC of its own
+		}
+	}
+	return p.out
+}

@@ -22,9 +22,11 @@ Not post-quantum yet: the DNSSEC algorithms in use today (RSA, ECDSA, Ed25519) a
 - Record types: SOA, NS, A, AAAA, CNAME, MX, TXT, PTR, SRV, CAA, DS,
   DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM, CDS, CDNSKEY, plus any other type
   through RFC 3597 generic syntax (`TYPE65 \# 3 000100`)
-- DNSSEC: serves zones signed by ldns-signzone, dnssec-signzone, Knot or
-  OpenDNSSEC, with signatures for clients that set the DO bit and DS records
-  from the parent side of each delegation
+- DNSSEC: serves zones signed elsewhere (tested with ldns-signzone and
+  BIND's dnssec-signzone; any signer that writes standard zone files), with signatures for clients that set the DO bit, DS records
+  from the parent side of each delegation, and NSEC or NSEC3 proofs
+  (including opt-out) for NXDOMAIN, NODATA, wildcard and unsigned-delegation
+  answers
 - Wildcards, empty non-terminals, CNAME chasing, delegations with glue
 - Correct NXDOMAIN / NODATA answers with the SOA and negative-caching TTL
 - EDNS0, truncation with TC and TCP fallback, name compression, 0x20 case
@@ -49,8 +51,6 @@ Not post-quantum yet: the DNSSEC algorithms in use today (RSA, ECDSA, Ed25519) a
 
 - DNSSEC signing: sign zones with your usual signer and point Ferman at
   the signed files
-- NSEC and NSEC3 proofs in NXDOMAIN, NODATA and wildcard answers, so
-  validators can't yet verify those (coming next)
 - IXFR, or being a secondary itself. It is a primary only: secondaries
   fetch whole zones with AXFR.
 - Dynamic updates
@@ -172,14 +172,27 @@ Sign zones with the tool you already use and give Ferman the signed files:
     mv example.com.zone.signed /etc/ferman/zones/example.com.zone
     kill -HUP $(pidof ferman)
 
-or `dnssec-signzone -S -o example.com example.com.zone`, or Knot's or
-OpenDNSSEC's output. Re-sign before the signatures expire; Ferman doesn't
+or `dnssec-signzone -S -o example.com example.com.zone`. Tested with both;
+other signers that write standard zone files (Knot, OpenDNSSEC) should work
+the same way. Re-sign before the signatures expire; Ferman doesn't
 watch their dates.
 
 For clients that set the DO bit, every answer from a signed zone comes with
 its RRSIG records, referrals to a signed child carry the signed DS, and a
 DS query is answered by the parent zone, even when Ferman also serves the
-child. Clients that don't ask never see a DNSSEC record. Answers too big
+child. Negative answers carry the proof a validator needs, picked from the
+signer's NSEC or NSEC3 chain (RFC 4035, RFC 5155):
+
+- NXDOMAIN: the name and any wildcard that could have matched don't exist
+  (with NSEC3, the closest encloser proof plus the wildcard)
+- NODATA: the name exists without that type, including empty
+  non-terminals and wildcards
+- wildcard answers: the exact name doesn't exist
+- referrals to unsigned children: there is no DS. With NSEC3 opt-out,
+  where unsigned delegations have no NSEC3 of their own, the closest
+  provable encloser and the opt-out span that covers the delegation.
+
+Clients that don't ask never see a DNSSEC record. Answers too big
 for UDP (large DNSKEY sets, RSA signatures) are truncated so the resolver
 retries over TCP. AXFR sends every signature, so secondaries get the
 signed zone.
@@ -187,6 +200,11 @@ signed zone.
 Ferman never checks or interprets signatures: DNSKEY, RRSIG and DS records
 are bytes it hands out. Any algorithm works, including future post-quantum
 ones, with no change to Ferman.
+
+Two things to know. Signed zone files can only hold the record types Ferman
+reads (listed above): signers print the types they know by name, so a
+signed zone with, say, HTTPS or TLSA records won't load yet. And NSEC3 owner names are hashed for
+every negative answer, so use 0 extra iterations, as RFC 9276 recommends.
 
 ## Rate limiting
 
@@ -226,8 +244,9 @@ Ferman with signed AXFR, gets a signed NOTIFY on reload and fetches again.
 `tests/dnssec.sh` signs zones with two signers (ldns-signzone and BIND's
 dnssec-signzone; ECDSA P-256, Ed25519 and RSA), serves them, and has
 Unbound validate the answers from trust anchors, including a secure
-delegation to a child signed by the other tool and a tampered record that
-must fail.
+delegation to a child signed by the other tool, unsigned children under
+NSEC and NSEC3 opt-out, NXDOMAIN, NODATA and wildcard proofs, and a
+tampered record that must fail.
 
 `tests/rebind.sh` (as root) checks that addresses added and removed at run
 time are picked up, and the counters.
