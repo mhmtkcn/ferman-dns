@@ -1,0 +1,28 @@
+; Example zone. The file name (example.com.zone) sets the origin.
+$TTL 1h
+@       IN SOA ns1.example.com. hostmaster.example.com. (
+            2026120401 ; serial - bump on every change
+            1h         ; refresh
+            15m        ; retry
+            1w         ; expire
+            5m )       ; negative-caching TTL
+
+        NS      ns1
+        NS      ns2
+        A       192.0.2.10
+        AAAA    2001:db8::10
+        MX      10 mail
+        TXT     "v=spf1 mx -all"
+        CAA     0 issue "letsencrypt.org"
+
+ns1     A       192.0.2.53
+ns2     A       198.51.100.53
+mail    A       192.0.2.25
+www     300 CNAME @
+*.apps  A       192.0.2.80          ; wildcard
+_sip._tcp SRV   10 5 5060 sip
+sip     A       192.0.2.60
+
+; delegated child zone, with glue
+lab     NS      ns.lab
+ns.lab  A       203.0.113.1

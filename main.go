@@ -1,0 +1,1123 @@
+// akdns - a small authoritative-only DNS server.
+//
+// One static binary, no dependencies outside the Go standard library.
+// Serves RFC 1035 zone files over UDP and TCP. No recursion, no caching,
+// no DNSSEC, no zone transfers. See README.md.
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/netip"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+)
+
+const (
+	typeA     = 1
+	typeNS    = 2
+	typeCNAME = 5
+	typeSOA   = 6
+	typePTR   = 12
+	typeHINFO = 13
+	typeMX    = 15
+	typeTXT   = 16
+	typeAAAA  = 28
+	typeSRV   = 33
+	typeOPT   = 41
+	typeIXFR  = 251
+	typeAXFR  = 252
+	typeANY   = 255
+	typeCAA   = 257
+
+	rcNoError  = 0
+	rcFormErr  = 1
+	rcServFail = 2
+	rcNXDomain = 3
+	rcNotImp   = 4
+	rcRefused  = 5
+	rcBadVers  = 16
+
+	maxUDPPayload = 1232 // largest UDP answer we send, per DNS Flag Day 2020
+	maxCNAMEHops  = 8
+)
+
+var typeByName = map[string]uint16{
+	"A": typeA, "NS": typeNS, "CNAME": typeCNAME, "SOA": typeSOA, "PTR": typePTR,
+	"MX": typeMX, "TXT": typeTXT, "AAAA": typeAAAA, "SRV": typeSRV, "CAA": typeCAA,
+}
+
+// rr is one resource record. Names are lowercase, fully qualified, with a
+// trailing dot. data is the rdata in uncompressed wire format.
+type rr struct {
+	name   string
+	typ    uint16
+	ttl    uint32
+	data   []byte
+	target string // name inside the rdata (NS, CNAME, PTR, MX, SRV), if any
+}
+
+type zone struct {
+	apex    string
+	soa     rr // SOA with the negative-caching TTL, used in NXDOMAIN/NODATA
+	recs    map[string]map[uint16][]rr
+	nodes   map[string]bool // every name that exists, including empty non-terminals
+	hasCuts bool            // zone contains delegations
+}
+
+type zoneSet map[string]*zone
+
+var current atomic.Pointer[zoneSet]
+
+// ---------------------------------------------------------------- names
+
+// parent returns the name one label up, or "" for the root.
+func parent(n string) string {
+	if n == "." {
+		return ""
+	}
+	i := strings.IndexByte(n, '.')
+	if i == len(n)-1 {
+		return "."
+	}
+	return n[i+1:]
+}
+
+func inZone(name, apex string) bool {
+	return name == apex || apex == "." || strings.HasSuffix(name, "."+apex)
+}
+
+func findZone(zs zoneSet, name string) *zone {
+	for n := name; n != ""; n = parent(n) {
+		if z, ok := zs[n]; ok {
+			return z
+		}
+	}
+	return nil
+}
+
+// absName turns a zone-file name into a lowercase FQDN.
+func absName(s, origin string) (string, error) {
+	if s == "@" {
+		if origin == "" {
+			return "", errors.New("@ used with no origin")
+		}
+		return origin, nil
+	}
+	s = strings.ToLower(s)
+	if !strings.HasSuffix(s, ".") {
+		if origin == "" {
+			return "", fmt.Errorf("relative name %q with no origin", s)
+		}
+		if origin == "." {
+			s += "."
+		} else {
+			s += "." + origin
+		}
+	}
+	if s == "." {
+		return s, nil
+	}
+	if len(s) > 254 {
+		return "", fmt.Errorf("name %q too long", s)
+	}
+	for _, l := range strings.Split(s[:len(s)-1], ".") {
+		if len(l) == 0 || len(l) > 63 {
+			return "", fmt.Errorf("bad label length in name %q", s)
+		}
+		for i := 0; i < len(l); i++ {
+			if c := l[i]; c < 0x21 || c > 0x7e || c == '\\' {
+				return "", fmt.Errorf("unsupported character in name %q (use punycode for IDNs)", s)
+			}
+		}
+	}
+	return s, nil
+}
+
+func wireName(n string) []byte {
+	out := make([]byte, 0, len(n)+1)
+	for n != "." && n != "" {
+		i := strings.IndexByte(n, '.')
+		out = append(out, byte(i))
+		out = append(out, n[:i]...)
+		n = n[i+1:]
+	}
+	return append(out, 0)
+}
+
+// ---------------------------------------------------------------- zone files
+
+type token struct {
+	s      string
+	quoted bool
+}
+
+type entry struct {
+	toks       []token
+	blankOwner bool
+	line       int
+}
+
+// lex splits a zone file into logical entries, handling comments, quoted
+// strings and parentheses for multi-line records.
+func lex(data string) ([]entry, error) {
+	var out []entry
+	var cur entry
+	line, depth, lineStart := 1, 0, true
+	push := func(t token) {
+		if len(cur.toks) == 0 {
+			cur.line = line
+		}
+		cur.toks = append(cur.toks, t)
+	}
+	for i := 0; i < len(data); {
+		c := data[i]
+		switch {
+		case c == '\n':
+			line++
+			i++
+			if depth == 0 {
+				if len(cur.toks) > 0 {
+					out = append(out, cur)
+				}
+				cur = entry{}
+				lineStart = true
+			}
+			continue
+		case c == ' ' || c == '\t' || c == '\r':
+			if lineStart && depth == 0 {
+				cur.blankOwner = true
+			}
+			i++
+		case c == ';':
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+		case c == '(':
+			depth++
+			i++
+		case c == ')':
+			if depth--; depth < 0 {
+				return nil, fmt.Errorf("line %d: unbalanced ')'", line)
+			}
+			i++
+		case c == '"':
+			var sb []byte
+			i++
+			for {
+				if i >= len(data) || data[i] == '\n' {
+					return nil, fmt.Errorf("line %d: unterminated quoted string", line)
+				}
+				if data[i] == '"' {
+					i++
+					break
+				}
+				if data[i] == '\\' && i+1 < len(data) {
+					if i+3 < len(data) && isDigit(data[i+1]) && isDigit(data[i+2]) && isDigit(data[i+3]) {
+						v, _ := strconv.Atoi(data[i+1 : i+4])
+						if v > 255 {
+							return nil, fmt.Errorf("line %d: bad \\DDD escape", line)
+						}
+						sb = append(sb, byte(v))
+						i += 4
+						continue
+					}
+					sb = append(sb, data[i+1])
+					i += 2
+					continue
+				}
+				sb = append(sb, data[i])
+				i++
+			}
+			push(token{string(sb), true})
+		default:
+			j := i
+			for j < len(data) && !strings.ContainsRune(" \t\r\n;()\"", rune(data[j])) {
+				if data[j] == '\\' && j+1 < len(data) {
+					j++
+				}
+				j++
+			}
+			push(token{data[i:j], false})
+			i = j
+		}
+		lineStart = false
+	}
+	if depth != 0 {
+		return nil, errors.New("unbalanced '(' at end of file")
+	}
+	if len(cur.toks) > 0 {
+		out = append(out, cur)
+	}
+	return out, nil
+}
+
+func isDigit(c byte) bool { return c >= '0' && c <= '9' }
+
+// parseTTL accepts seconds or BIND-style units: 300, 1h, 1h30m, 2d, 1w.
+func parseTTL(s string) (uint32, error) {
+	if s == "" || !isDigit(s[0]) {
+		return 0, fmt.Errorf("bad TTL %q", s)
+	}
+	var total, n uint64
+	have := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if isDigit(c) {
+			n = n*10 + uint64(c-'0')
+			have = true
+		} else {
+			var m uint64
+			switch c | 0x20 {
+			case 's':
+				m = 1
+			case 'm':
+				m = 60
+			case 'h':
+				m = 3600
+			case 'd':
+				m = 86400
+			case 'w':
+				m = 604800
+			default:
+				return 0, fmt.Errorf("bad TTL %q", s)
+			}
+			if !have {
+				return 0, fmt.Errorf("bad TTL %q", s)
+			}
+			total += n * m
+			n, have = 0, false
+		}
+		if n > 1<<31 || total > 1<<31 {
+			return 0, fmt.Errorf("TTL %q too large", s)
+		}
+	}
+	total += n
+	if total > 1<<31-1 {
+		return 0, fmt.Errorf("TTL %q too large", s)
+	}
+	return uint32(total), nil
+}
+
+func u16arg(s string) ([]byte, error) {
+	v, err := strconv.ParseUint(s, 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("bad 16-bit number %q", s)
+	}
+	return []byte{byte(v >> 8), byte(v)}, nil
+}
+
+func makeRR(owner, typ string, ttl uint32, a []token, origin string) (rr, error) {
+	r := rr{name: owner, ttl: ttl}
+	need := func(n int) error {
+		if len(a) != n {
+			return fmt.Errorf("%s needs %d field(s), got %d", typ, n, len(a))
+		}
+		return nil
+	}
+	var err error
+	switch typ {
+	case "A", "AAAA":
+		if err = need(1); err != nil {
+			return r, err
+		}
+		ip, e := netip.ParseAddr(a[0].s)
+		if e != nil || ip.Zone() != "" || (typ == "A") != ip.Is4() || ip.Is4In6() {
+			return r, fmt.Errorf("bad %s address %q", typ, a[0].s)
+		}
+		r.data = ip.AsSlice()
+	case "NS", "CNAME", "PTR":
+		if err = need(1); err != nil {
+			return r, err
+		}
+		if r.target, err = absName(a[0].s, origin); err != nil {
+			return r, err
+		}
+		r.data = wireName(r.target)
+	case "MX":
+		if err = need(2); err != nil {
+			return r, err
+		}
+		if r.data, err = u16arg(a[0].s); err != nil {
+			return r, err
+		}
+		if r.target, err = absName(a[1].s, origin); err != nil {
+			return r, err
+		}
+		r.data = append(r.data, wireName(r.target)...)
+	case "SRV":
+		if err = need(4); err != nil {
+			return r, err
+		}
+		for _, t := range a[:3] {
+			b, e := u16arg(t.s)
+			if e != nil {
+				return r, e
+			}
+			r.data = append(r.data, b...)
+		}
+		if r.target, err = absName(a[3].s, origin); err != nil {
+			return r, err
+		}
+		r.data = append(r.data, wireName(r.target)...)
+	case "TXT":
+		if len(a) == 0 {
+			return r, errors.New("TXT needs at least one string")
+		}
+		for _, t := range a {
+			s := t.s
+			for { // strings longer than 255 bytes are split automatically
+				n := min(len(s), 255)
+				r.data = append(r.data, byte(n))
+				r.data = append(r.data, s[:n]...)
+				if s = s[n:]; s == "" {
+					break
+				}
+			}
+		}
+		if len(r.data) > 65000 {
+			return r, errors.New("TXT record too large")
+		}
+	case "CAA":
+		if err = need(3); err != nil {
+			return r, err
+		}
+		fl, e := strconv.ParseUint(a[0].s, 10, 8)
+		if e != nil || len(a[1].s) == 0 || len(a[1].s) > 255 {
+			return r, errors.New("bad CAA flags or tag")
+		}
+		r.data = append([]byte{byte(fl), byte(len(a[1].s))}, strings.ToLower(a[1].s)...)
+		r.data = append(r.data, a[2].s...)
+	case "SOA":
+		if err = need(7); err != nil {
+			return r, err
+		}
+		for _, t := range a[:2] {
+			n, e := absName(t.s, origin)
+			if e != nil {
+				return r, e
+			}
+			r.data = append(r.data, wireName(n)...)
+		}
+		serial, e := strconv.ParseUint(a[2].s, 10, 32)
+		if e != nil {
+			return r, fmt.Errorf("bad SOA serial %q", a[2].s)
+		}
+		r.data = binary.BigEndian.AppendUint32(r.data, uint32(serial))
+		for _, t := range a[3:] {
+			v, e := parseTTL(t.s)
+			if e != nil {
+				return r, e
+			}
+			r.data = binary.BigEndian.AppendUint32(r.data, v)
+		}
+	default:
+		// RFC 3597 generic syntax: TYPE65 \# 4 0a000001
+		num, e := strconv.ParseUint(strings.TrimPrefix(typ, "TYPE"), 10, 16)
+		if !strings.HasPrefix(typ, "TYPE") || e != nil {
+			return r, fmt.Errorf("unsupported record type %s (use TYPEnnn \\# syntax)", typ)
+		}
+		for _, known := range typeByName {
+			if uint16(num) == known {
+				return r, fmt.Errorf("use the %s mnemonic instead of the generic form", typ)
+			}
+		}
+		if num == 0 || num == typeOPT || (num >= 249 && num <= 255) {
+			return r, fmt.Errorf("type %d cannot be stored in a zone", num)
+		}
+		if len(a) < 2 || a[0].s != `\#` {
+			return r, fmt.Errorf("%s needs \\# <length> <hex>", typ)
+		}
+		var hx strings.Builder
+		for _, t := range a[2:] {
+			hx.WriteString(t.s)
+		}
+		if r.data, e = hex.DecodeString(hx.String()); e != nil {
+			return r, fmt.Errorf("bad hex rdata: %v", e)
+		}
+		if n, e := strconv.Atoi(a[1].s); e != nil || n != len(r.data) {
+			return r, errors.New("rdata length does not match")
+		}
+		r.typ = uint16(num)
+		return r, nil
+	}
+	r.typ = typeByName[typ]
+	return r, nil
+}
+
+// parseZone parses zone-file text. origin is the initial $ORIGIN.
+func parseZone(text, origin string) (*zone, error) {
+	entries, err := lex(text)
+	if err != nil {
+		return nil, err
+	}
+	var recs []rr
+	defTTL := uint32(3600)
+	owner := ""
+	for _, e := range entries {
+		fail := func(err error) error { return fmt.Errorf("line %d: %v", e.line, err) }
+		t := e.toks
+		if !e.blankOwner && !t[0].quoted && strings.HasPrefix(t[0].s, "$") {
+			if len(t) != 2 {
+				return nil, fail(fmt.Errorf("%s needs one argument", t[0].s))
+			}
+			switch strings.ToUpper(t[0].s) {
+			case "$ORIGIN":
+				if origin, err = absName(t[1].s, origin); err != nil {
+					return nil, fail(err)
+				}
+			case "$TTL":
+				if defTTL, err = parseTTL(t[1].s); err != nil {
+					return nil, fail(err)
+				}
+			default:
+				return nil, fail(fmt.Errorf("unsupported directive %s", t[0].s))
+			}
+			continue
+		}
+		if !e.blankOwner {
+			if owner, err = absName(t[0].s, origin); err != nil {
+				return nil, fail(err)
+			}
+			t = t[1:]
+		}
+		if owner == "" {
+			return nil, fail(errors.New("record has no owner name"))
+		}
+		ttl := defTTL
+		for len(t) > 0 {
+			u := strings.ToUpper(t[0].s)
+			if u == "IN" {
+				t = t[1:]
+			} else if v, e := parseTTL(u); e == nil {
+				ttl = v
+				t = t[1:]
+			} else {
+				break
+			}
+		}
+		if len(t) == 0 {
+			return nil, fail(errors.New("missing record type"))
+		}
+		r, err := makeRR(owner, strings.ToUpper(t[0].s), ttl, t[1:], origin)
+		if err != nil {
+			return nil, fail(err)
+		}
+		recs = append(recs, r)
+	}
+	return buildZone(recs)
+}
+
+func buildZone(recs []rr) (*zone, error) {
+	z := &zone{recs: map[string]map[uint16][]rr{}, nodes: map[string]bool{}}
+	for _, r := range recs {
+		if r.typ == typeSOA {
+			if z.apex != "" {
+				return nil, errors.New("more than one SOA record")
+			}
+			z.apex = r.name
+		}
+	}
+	if z.apex == "" {
+		return nil, errors.New("no SOA record")
+	}
+	for _, r := range recs {
+		if !inZone(r.name, z.apex) {
+			return nil, fmt.Errorf("%s is outside zone %s", r.name, z.apex)
+		}
+		sets := z.recs[r.name]
+		if sets == nil {
+			sets = map[uint16][]rr{}
+			z.recs[r.name] = sets
+		}
+		set := sets[r.typ]
+		dup := false
+		for _, o := range set {
+			dup = dup || bytes.Equal(o.data, r.data)
+		}
+		if dup {
+			continue
+		}
+		if len(set) > 0 {
+			r.ttl = set[0].ttl // one TTL per RRset (RFC 2181)
+		}
+		sets[r.typ] = append(set, r)
+		for n := r.name; ; n = parent(n) {
+			z.nodes[n] = true
+			if n == z.apex {
+				break
+			}
+		}
+	}
+	for name, sets := range z.recs {
+		if cn := sets[typeCNAME]; len(cn) > 0 && (len(cn) > 1 || len(sets) > 1) {
+			return nil, fmt.Errorf("%s: CNAME cannot coexist with other records", name)
+		}
+		if name != z.apex && len(sets[typeNS]) > 0 {
+			z.hasCuts = true
+		}
+	}
+	if len(z.recs[z.apex][typeNS]) == 0 {
+		return nil, errors.New("no NS records at the zone apex")
+	}
+	z.soa = z.recs[z.apex][typeSOA][0]
+	if m := binary.BigEndian.Uint32(z.soa.data[len(z.soa.data)-4:]); m < z.soa.ttl {
+		z.soa.ttl = m
+	}
+	return z, nil
+}
+
+// loadDir loads every *.zone file in dir. The file name minus ".zone" is the
+// initial origin, e.g. example.com.zone.
+func loadDir(dir string) (zoneSet, error) {
+	files, err := filepath.Glob(filepath.Join(dir, "*.zone"))
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no *.zone files in %s", dir)
+	}
+	sort.Strings(files)
+	zs := zoneSet{}
+	var errs []error
+	for _, f := range files {
+		base := filepath.Base(f)
+		origin, err := absName(strings.TrimSuffix(base, ".zone"), ".")
+		var z *zone
+		if err == nil {
+			var data []byte
+			if data, err = os.ReadFile(f); err == nil {
+				z, err = parseZone(string(data), origin)
+			}
+		}
+		if err == nil && zs[z.apex] != nil {
+			err = fmt.Errorf("zone %s is defined twice", z.apex)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %v", base, err))
+			continue
+		}
+		zs[z.apex] = z
+	}
+	return zs, errors.Join(errs...)
+}
+
+// ---------------------------------------------------------------- lookup
+
+type result struct {
+	rcode                         int
+	aa                            bool
+	answer, authority, additional []rr
+}
+
+// findCut returns the highest delegation point at or above name, or "".
+func (z *zone) findCut(name string) string {
+	if !z.hasCuts {
+		return ""
+	}
+	cut := ""
+	for n := name; n != z.apex; n = parent(n) {
+		if len(z.recs[n][typeNS]) > 0 {
+			cut = n
+		}
+	}
+	return cut
+}
+
+func addrs(zs zoneSet, out []rr, name string) []rr {
+	if z := findZone(zs, name); z != nil {
+		out = append(out, z.recs[name][typeA]...)
+		out = append(out, z.recs[name][typeAAAA]...)
+	}
+	return out
+}
+
+var hinfo8482 = []byte("\x07RFC8482\x00")
+
+// resolve answers one question. ok is false when we are not authoritative
+// for the name at all (REFUSED).
+func resolve(zs zoneSet, qname string, qtype uint16) (res result, ok bool) {
+	z := findZone(zs, qname)
+	if z == nil {
+		return res, false
+	}
+	res.aa = true
+	name := qname
+	for hop := 0; ; hop++ {
+		if cut := z.findCut(name); cut != "" {
+			// Referral: we are not authoritative below the cut.
+			res.aa = len(res.answer) > 0
+			res.authority = z.recs[cut][typeNS]
+			for _, ns := range res.authority {
+				res.additional = addrs(zs, res.additional, ns.target)
+			}
+			return res, true
+		}
+		sets := z.recs[name]
+		if !z.nodes[name] {
+			// Name does not exist: look for a wildcard at the closest encloser.
+			ce := parent(name)
+			for !z.nodes[ce] {
+				ce = parent(ce)
+			}
+			wc := "*." + ce
+			if ce == "." {
+				wc = "*."
+			}
+			if !z.nodes[wc] {
+				res.rcode = rcNXDomain
+				res.authority = []rr{z.soa}
+				return res, true
+			}
+			sets = z.recs[wc]
+		}
+		if cn := sets[typeCNAME]; len(cn) > 0 && qtype != typeCNAME {
+			r := cn[0]
+			r.name = name
+			res.answer = append(res.answer, r)
+			nz := findZone(zs, r.target)
+			if nz == nil || hop >= maxCNAMEHops {
+				return res, true // target is someone else's; the resolver follows it
+			}
+			z, name = nz, r.target
+			continue
+		}
+		set := sets[qtype]
+		if qtype == typeANY && len(sets) > 0 {
+			set = []rr{{typ: typeHINFO, ttl: 3600, data: hinfo8482}} // RFC 8482
+		}
+		if len(set) == 0 {
+			res.authority = []rr{z.soa} // NODATA
+			return res, true
+		}
+		for _, r := range set {
+			r.name = name
+			res.answer = append(res.answer, r)
+			if r.target != "" && r.typ != typePTR {
+				res.additional = addrs(zs, res.additional, r.target)
+			}
+		}
+		return res, true
+	}
+}
+
+// ---------------------------------------------------------------- wire
+
+type packer struct {
+	buf  []byte
+	comp map[string]int
+}
+
+func (p *packer) name(n string) {
+	for n != "." && n != "" {
+		if off, ok := p.comp[n]; ok {
+			p.buf = append(p.buf, 0xC0|byte(off>>8), byte(off))
+			return
+		}
+		if len(p.buf) < 0x4000 {
+			p.comp[n] = len(p.buf)
+		}
+		i := strings.IndexByte(n, '.')
+		p.buf = append(p.buf, byte(i))
+		p.buf = append(p.buf, n[:i]...)
+		n = n[i+1:]
+	}
+	p.buf = append(p.buf, 0)
+}
+
+func (p *packer) rr(r rr) {
+	p.name(r.name)
+	p.buf = binary.BigEndian.AppendUint16(p.buf, r.typ)
+	p.buf = binary.BigEndian.AppendUint16(p.buf, 1) // IN
+	p.buf = binary.BigEndian.AppendUint32(p.buf, r.ttl)
+	p.buf = binary.BigEndian.AppendUint16(p.buf, uint16(len(r.data)))
+	p.buf = append(p.buf, r.data...)
+}
+
+// errReply builds a header-only response for requests we cannot parse.
+func errReply(req []byte, rcode int) []byte {
+	out := make([]byte, 12)
+	copy(out, req[:2])
+	flags := binary.BigEndian.Uint16(req[2:])
+	binary.BigEndian.PutUint16(out[2:], 0x8000|flags&0x7900|uint16(rcode))
+	return out
+}
+
+// skipRR advances past one resource record, returning its type, class, ttl
+// and the new offset, or ok=false if the message is malformed.
+func skipRR(msg []byte, off int) (typ, class uint16, ttl uint32, end int, ok bool) {
+	for {
+		if off >= len(msg) {
+			return
+		}
+		l := int(msg[off])
+		if l == 0 {
+			off++
+			break
+		}
+		if l&0xC0 == 0xC0 {
+			off += 2
+			break
+		}
+		if l > 63 {
+			return
+		}
+		off += 1 + l
+	}
+	if off+10 > len(msg) {
+		return
+	}
+	typ = binary.BigEndian.Uint16(msg[off:])
+	class = binary.BigEndian.Uint16(msg[off+2:])
+	ttl = binary.BigEndian.Uint32(msg[off+4:])
+	end = off + 10 + int(binary.BigEndian.Uint16(msg[off+8:]))
+	return typ, class, ttl, end, end <= len(msg)
+}
+
+// handle turns one request into one response. A nil return means drop.
+func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
+	if len(req) < 12 {
+		return nil
+	}
+	flags := binary.BigEndian.Uint16(req[2:])
+	if flags&0x8000 != 0 {
+		return nil // never answer a response
+	}
+	defer func() {
+		if e := recover(); e != nil {
+			log.Printf("panic handling query: %v", e)
+			resp = errReply(req, rcServFail)
+		}
+	}()
+	if flags>>11&0xF != 0 {
+		return errReply(req, rcNotImp) // only QUERY is supported
+	}
+	if binary.BigEndian.Uint16(req[4:]) != 1 {
+		return errReply(req, rcFormErr)
+	}
+
+	// Question name. Lookups use a lowercase copy; the original bytes are
+	// echoed back so 0x20 case randomisation keeps working.
+	var key []byte
+	var labelOffs []int
+	off := 12
+	for {
+		if off >= len(req) {
+			return errReply(req, rcFormErr)
+		}
+		l := int(req[off])
+		if l == 0 {
+			off++
+			break
+		}
+		if l > 63 || off+1+l > len(req) || len(key)+l+1 > 254 {
+			return errReply(req, rcFormErr)
+		}
+		labelOffs = append(labelOffs, off)
+		for _, c := range req[off+1 : off+1+l] {
+			if c >= 'A' && c <= 'Z' {
+				c += 0x20
+			} else if c == '.' {
+				c = 0 // a dot inside a label can never match a zone name
+			}
+			key = append(key, c)
+		}
+		key = append(key, '.')
+		off += 1 + l
+	}
+	if off+4 > len(req) {
+		return errReply(req, rcFormErr)
+	}
+	qname := "."
+	if len(key) > 0 {
+		qname = string(key)
+	}
+	qtype := binary.BigEndian.Uint16(req[off:])
+	qclass := binary.BigEndian.Uint16(req[off+2:])
+	qend := off + 4
+
+	// EDNS0: find an OPT record in the additional section.
+	edns, limit, rcode := false, 512, rcNoError
+	nAnNs := int(binary.BigEndian.Uint16(req[6:])) + int(binary.BigEndian.Uint16(req[8:]))
+	nAr := int(binary.BigEndian.Uint16(req[10:]))
+	off = qend
+	for i := 0; i < nAnNs+nAr; i++ {
+		typ, class, ttl, end, ok := skipRR(req, off)
+		if !ok {
+			return errReply(req, rcFormErr)
+		}
+		if typ == typeOPT && i >= nAnNs {
+			if edns {
+				return errReply(req, rcFormErr)
+			}
+			edns = true
+			limit = min(max(int(class), 512), maxUDPPayload)
+			if ttl>>16&0xFF != 0 {
+				rcode = rcBadVers
+			}
+		}
+		off = end
+	}
+	if !udp {
+		limit = 65535
+	}
+
+	var res result
+	switch {
+	case rcode != rcNoError:
+		res.rcode = rcode
+	case qclass != 1 || qtype == typeAXFR || qtype == typeIXFR || qtype == typeOPT:
+		res.rcode = rcRefused
+	default:
+		var ok bool
+		if res, ok = resolve(zs, qname, qtype); !ok {
+			res = result{rcode: rcRefused}
+		}
+	}
+
+	build := func(an, ns, ar []rr, tc bool) []byte {
+		p := packer{buf: make([]byte, 12, 512), comp: make(map[string]int, 8)}
+		copy(p.buf, req[:2])
+		p.buf = append(p.buf, req[12:qend]...)
+		pos := 0
+		for _, o := range labelOffs {
+			p.comp[qname[pos:]] = o
+			pos += int(req[o]) + 1
+		}
+		for _, sec := range [][]rr{an, ns, ar} {
+			for _, r := range sec {
+				p.rr(r)
+			}
+		}
+		nar := len(ar)
+		if edns {
+			p.buf = append(p.buf, 0, 0, typeOPT, maxUDPPayload>>8, maxUDPPayload&0xFF,
+				byte(res.rcode>>4), 0, 0, 0, 0, 0)
+			nar++
+		}
+		f := 0x8000 | flags&0x0100 | uint16(res.rcode&0xF)
+		if res.aa {
+			f |= 0x0400
+		}
+		if tc {
+			f |= 0x0200
+		}
+		binary.BigEndian.PutUint16(p.buf[2:], f)
+		binary.BigEndian.PutUint16(p.buf[4:], 1)
+		binary.BigEndian.PutUint16(p.buf[6:], uint16(len(an)))
+		binary.BigEndian.PutUint16(p.buf[8:], uint16(len(ns)))
+		binary.BigEndian.PutUint16(p.buf[10:], uint16(nar))
+		return p.buf
+	}
+
+	resp = build(res.answer, res.authority, res.additional, false)
+	if len(resp) > limit && len(res.additional) > 0 {
+		resp = build(res.answer, res.authority, nil, false) // glue is optional
+	}
+	if len(resp) > limit {
+		resp = build(nil, nil, nil, true) // tell the client to retry over TCP
+	}
+	return resp
+}
+
+// ---------------------------------------------------------------- server
+
+func serveUDP(c *net.UDPConn) {
+	buf := make([]byte, 4096)
+	for {
+		n, addr, err := c.ReadFromUDPAddrPort(buf)
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			continue
+		}
+		if addr.Port() == 0 {
+			continue
+		}
+		if resp := handle(*current.Load(), buf[:n], true); resp != nil {
+			c.WriteToUDPAddrPort(resp, addr)
+		}
+	}
+}
+
+var tcpSlots = make(chan struct{}, 512) // max concurrent TCP connections
+
+func serveTCP(l net.Listener) {
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
+		select {
+		case tcpSlots <- struct{}{}:
+			go func() {
+				defer func() { c.Close(); <-tcpSlots }()
+				tcpConn(c)
+			}()
+		default:
+			c.Close()
+		}
+	}
+}
+
+func tcpConn(c net.Conn) {
+	var lb [2]byte
+	for i := 0; i < 100; i++ {
+		c.SetDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.ReadFull(c, lb[:]); err != nil {
+			return
+		}
+		msg := make([]byte, binary.BigEndian.Uint16(lb[:]))
+		if _, err := io.ReadFull(c, msg); err != nil {
+			return
+		}
+		resp := handle(*current.Load(), msg, false)
+		if resp == nil {
+			return
+		}
+		out := binary.BigEndian.AppendUint16(make([]byte, 0, len(resp)+2), uint16(len(resp)))
+		if _, err := c.Write(append(out, resp...)); err != nil {
+			return
+		}
+	}
+}
+
+// expand turns a wildcard listen address into one address per local IP, so
+// UDP replies always leave from the address the query was sent to. This
+// matters on multi-homed and anycast hosts.
+func expand(addr string) (addrs []string, wildcard bool, err error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, false, err
+	}
+	want4, want6 := true, true
+	if host != "" {
+		ip, e := netip.ParseAddr(host)
+		if e != nil || !ip.IsUnspecified() {
+			return []string{addr}, false, nil
+		}
+		want4, want6 = ip.Is4(), ip.Is6()
+	}
+	ifaddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, true, err
+	}
+	for _, a := range ifaddrs {
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip, ok := netip.AddrFromSlice(n.IP)
+		if !ok || ip.IsLinkLocalUnicast() {
+			continue
+		}
+		ip = ip.Unmap()
+		if (ip.Is4() && want4) || (ip.Is6() && want6) {
+			addrs = append(addrs, net.JoinHostPort(ip.String(), port))
+		}
+	}
+	return addrs, true, nil
+}
+
+type listFlag []string
+
+func (l *listFlag) String() string     { return strings.Join(*l, ",") }
+func (l *listFlag) Set(s string) error { *l = append(*l, s); return nil }
+
+func main() {
+	var listen listFlag
+	flag.Var(&listen, "listen", "address to listen on, UDP and TCP; repeatable (default \":53\", meaning every local address)")
+	dir := flag.String("zones", "/etc/akdns/zones", "directory of *.zone files")
+	check := flag.Bool("check", false, "parse the zones, report errors, and exit")
+	flag.Parse()
+	log.SetFlags(0)
+
+	zs, err := loadDir(*dir)
+	if *check {
+		if err != nil {
+			log.Fatalf("%v", err)
+		}
+		for name, z := range zs {
+			log.Printf("zone %s ok, %d names, serial %d", name, len(z.recs),
+				binary.BigEndian.Uint32(z.soa.data[len(z.soa.data)-20:]))
+		}
+		return
+	}
+	if err != nil {
+		log.Fatalf("cannot load zones:\n%v", err)
+	}
+	current.Store(&zs)
+	log.Printf("loaded %d zone(s) from %s", len(zs), *dir)
+
+	if len(listen) == 0 {
+		listen = listFlag{":53"}
+	}
+	bound := 0
+	for _, spec := range listen {
+		addrs, wildcard, err := expand(spec)
+		if err != nil {
+			log.Fatalf("listen %s: %v", spec, err)
+		}
+		for _, a := range addrs {
+			pc, err := net.ListenPacket("udp", a)
+			var l net.Listener
+			if err == nil {
+				if l, err = net.Listen("tcp", a); err != nil {
+					pc.Close()
+				}
+			}
+			if err != nil {
+				if wildcard {
+					log.Printf("skipping %s: %v", a, err)
+					continue
+				}
+				log.Fatalf("listen %s: %v", a, err)
+			}
+			for i := 0; i < runtime.NumCPU(); i++ {
+				go serveUDP(pc.(*net.UDPConn))
+			}
+			go serveTCP(l)
+			log.Printf("listening on %s (udp+tcp)", a)
+			bound++
+		}
+	}
+	if bound == 0 {
+		log.Fatal("could not listen on any address")
+	}
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
+	for s := range sig {
+		if s != syscall.SIGHUP {
+			log.Printf("%v, exiting", s)
+			return
+		}
+		zs, err := loadDir(*dir)
+		if err != nil {
+			log.Printf("reload failed, still serving the previous zones:\n%v", err)
+			continue
+		}
+		current.Store(&zs)
+		log.Printf("reloaded %d zone(s)", len(zs))
+	}
+}
