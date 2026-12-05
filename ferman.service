@@ -1,11 +1,11 @@
 [Unit]
-Description=akdns authoritative DNS server
+Description=Ferman DNS authoritative server
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/akdns -zones /etc/akdns/zones
-ExecReload=/usr/local/bin/akdns -check -zones /etc/akdns/zones
+ExecStart=/usr/local/bin/ferman -zones /etc/ferman/zones
+ExecReload=/usr/local/bin/ferman -check -zones /etc/ferman/zones
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=1

@@ -1,9 +1,13 @@
-# akdns
+# Ferman DNS
 
 A small authoritative-only DNS server for Linux. One static binary (about
 2 MB), one source file, no dependencies outside the Go standard library.
 It reads standard zone files and answers over UDP and TCP. Idle memory is
 around 8 MB.
+
+A ferman was an Ottoman sultan's written decree: the final word, which nobody
+down the chain could overrule. An authoritative DNS answer is the same thing
+for a domain.
 
 ## What it does
 
@@ -34,18 +38,18 @@ If you need any of those, use NSD or Knot DNS.
 
 ## Build
 
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o akdns .
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ferman .
 
 Cross-compile for ARM servers with `GOARCH=arm64`.
 
 ## Install
 
-    install -m 755 akdns /usr/local/bin/
-    mkdir -p /etc/akdns/zones
-    cp zones/example.com.zone /etc/akdns/zones/yourdomain.com.zone
-    akdns -check                      # validate zones
-    cp akdns.service /etc/systemd/system/
-    systemctl enable --now akdns
+    install -m 755 ferman /usr/local/bin/
+    mkdir -p /etc/ferman/zones
+    cp zones/example.com.zone /etc/ferman/zones/yourdomain.com.zone
+    ferman -check                      # validate zones
+    cp ferman.service /etc/systemd/system/
+    systemctl enable --now ferman
 
 One file per zone, named `<zone>.zone`. The file name sets the origin, so
 `example.com.zone` serves `example.com`, and `2.0.192.in-addr.arpa.zone`
@@ -53,11 +57,11 @@ serves that reverse zone.
 
 After editing a zone, bump the SOA serial and run:
 
-    systemctl reload akdns
+    systemctl reload ferman
 
 ## Flags
 
-    -zones DIR     directory of *.zone files (default /etc/akdns/zones)
+    -zones DIR     directory of *.zone files (default /etc/ferman/zones)
     -listen ADDR   address to listen on, repeatable (default ":53")
     -check         parse the zones, report errors, exit
 

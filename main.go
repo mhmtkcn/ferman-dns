@@ -1,4 +1,4 @@
-// akdns - a small authoritative-only DNS server.
+// Ferman DNS - a small authoritative-only DNS server.
 //
 // One static binary, no dependencies outside the Go standard library.
 // Serves RFC 1035 zone files over UDP and TCP. No recursion, no caching,
@@ -1047,7 +1047,7 @@ func (l *listFlag) Set(s string) error { *l = append(*l, s); return nil }
 func main() {
 	var listen listFlag
 	flag.Var(&listen, "listen", "address to listen on, UDP and TCP; repeatable (default \":53\", meaning every local address)")
-	dir := flag.String("zones", "/etc/akdns/zones", "directory of *.zone files")
+	dir := flag.String("zones", "/etc/ferman/zones", "directory of *.zone files")
 	check := flag.Bool("check", false, "parse the zones, report errors, and exit")
 	flag.Parse()
 	log.SetFlags(0)
