@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -936,6 +937,8 @@ func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
 		var ok bool
 		if res, ok = resolve(zs, qname, qtype); !ok {
 			res = result{rcode: rcRefused}
+		} else {
+			stats.zone(findZone(zs, qname).apex)
 		}
 	}
 
@@ -1008,6 +1011,7 @@ func serveUDP(c *net.UDPConn) {
 			continue
 		}
 		if resp := handle(*current.Load(), buf[:n], true); resp != nil {
+			stats.count(resp, true)
 			c.WriteToUDPAddrPort(resp, addr)
 		}
 	}
@@ -1052,11 +1056,153 @@ func tcpConn(c net.Conn) {
 		if resp == nil {
 			return
 		}
+		stats.count(resp, false)
 		out := binary.BigEndian.AppendUint16(make([]byte, 0, len(resp)+2), uint16(len(resp)))
 		if _, err := c.Write(append(out, resp...)); err != nil {
 			return
 		}
 	}
+}
+
+// ---------------------------------------------------------------- counters
+
+type counters struct {
+	start    time.Time
+	udp, tcp atomic.Uint64
+	rcode    [16]atomic.Uint64
+	tc       atomic.Uint64
+	zones    sync.Map // apex -> *atomic.Uint64
+}
+
+var stats = &counters{start: time.Now()}
+
+func (c *counters) count(resp []byte, udp bool) {
+	if udp {
+		c.udp.Add(1)
+	} else {
+		c.tcp.Add(1)
+	}
+	c.rcode[resp[3]&0xF].Add(1)
+	if resp[2]&0x02 != 0 {
+		c.tc.Add(1)
+	}
+}
+
+func (c *counters) zone(apex string) {
+	v, ok := c.zones.Load(apex)
+	if !ok {
+		v, _ = c.zones.LoadOrStore(apex, new(atomic.Uint64))
+	}
+	v.(*atomic.Uint64).Add(1)
+}
+
+var rcodeNames = [16]string{"NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "REFUSED"}
+
+// report logs the counters (SIGUSR1).
+func (c *counters) report() {
+	u, t := c.udp.Load(), c.tcp.Load()
+	line := fmt.Sprintf("up %v: %d queries (%d udp, %d tcp)", time.Since(c.start).Round(time.Second), u+t, u, t)
+	for i := range c.rcode {
+		if n := c.rcode[i].Load(); n > 0 {
+			name := rcodeNames[i]
+			if name == "" {
+				name = fmt.Sprintf("rcode%d", i)
+			}
+			line += fmt.Sprintf(", %s %d", name, n)
+		}
+	}
+	line += fmt.Sprintf(", truncated %d", c.tc.Load())
+	log.Print(line)
+	var zs []string
+	c.zones.Range(func(k, _ any) bool { zs = append(zs, k.(string)); return true })
+	sort.Strings(zs)
+	for _, z := range zs {
+		v, _ := c.zones.Load(z)
+		log.Printf("zone %s: %d queries", z, v.(*atomic.Uint64).Load())
+	}
+}
+
+// ---------------------------------------------------------------- listeners
+
+type binding struct {
+	pc       net.PacketConn
+	l        net.Listener
+	wildcard bool
+}
+
+// listeners keeps one UDP and one TCP socket per local address. Addresses
+// from a wildcard spec (":53") are rechecked every few seconds, so an
+// anycast address added to lo after startup is served without a restart,
+// and one that is removed is let go.
+type listeners struct {
+	specs  []string
+	bound  map[string]*binding
+	failed map[string]bool // logged once, retried quietly
+}
+
+func (ls *listeners) bind(a string, wildcard bool) error {
+	pc, err := net.ListenPacket("udp", a)
+	if err != nil {
+		return err
+	}
+	l, err := net.Listen("tcp", a)
+	if err != nil {
+		pc.Close()
+		return err
+	}
+	for i := 0; i < runtime.NumCPU(); i++ {
+		go serveUDP(pc.(*net.UDPConn))
+	}
+	go serveTCP(l)
+	ls.bound[a] = &binding{pc: pc, l: l, wildcard: wildcard}
+	log.Printf("listening on %s (udp+tcp)", a)
+	return nil
+}
+
+// sync binds what is new and releases wildcard addresses that are gone.
+// At startup (first is true), a fixed address that cannot be bound is fatal.
+func (ls *listeners) sync(first bool) error {
+	seen := map[string]bool{}
+	for _, spec := range ls.specs {
+		addrs, wildcard, err := expand(spec)
+		if err != nil {
+			if first {
+				return fmt.Errorf("listen %s: %v", spec, err)
+			}
+			continue
+		}
+		for _, a := range addrs {
+			seen[a] = true
+			if ls.bound[a] != nil {
+				continue
+			}
+			if err := ls.bind(a, wildcard); err != nil {
+				if !wildcard && first {
+					return fmt.Errorf("listen %s: %v", a, err)
+				}
+				if !ls.failed[a] {
+					log.Printf("cannot listen on %s yet: %v (will retry)", a, err)
+					ls.failed[a] = true
+				}
+				continue
+			}
+			delete(ls.failed, a)
+		}
+	}
+	for a, b := range ls.bound {
+		if b.wildcard && !seen[a] {
+			b.pc.Close()
+			b.l.Close()
+			delete(ls.bound, a)
+			log.Printf("stopped listening on %s: the address is gone", a)
+		}
+	}
+	for a := range ls.failed {
+		if !seen[a] {
+			delete(ls.failed, a)
+		}
+	}
+	return nil
 }
 
 // expand turns a wildcard listen address into one address per local IP, so
@@ -1106,6 +1252,7 @@ func main() {
 	flag.Var(&listen, "listen", "address to listen on, UDP and TCP; repeatable (default \":53\", meaning every local address)")
 	dir := flag.String("zones", "/etc/ferman/zones", "directory of *.zone files")
 	check := flag.Bool("check", false, "parse the zones, report errors, and exit")
+	rescan := flag.Duration("rescan", 5*time.Second, "how often to look for new or removed local addresses when listening on a wildcard address")
 	host, _ := os.Hostname()
 	nsid := flag.String("nsid", host, "name this server gives in NSID and CH TXT id.server answers (default: the host name; \"\" turns it off)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -1140,42 +1287,26 @@ func main() {
 	if len(listen) == 0 {
 		listen = listFlag{":53"}
 	}
-	bound := 0
-	for _, spec := range listen {
-		addrs, wildcard, err := expand(spec)
-		if err != nil {
-			log.Fatalf("listen %s: %v", spec, err)
-		}
-		for _, a := range addrs {
-			pc, err := net.ListenPacket("udp", a)
-			var l net.Listener
-			if err == nil {
-				if l, err = net.Listen("tcp", a); err != nil {
-					pc.Close()
-				}
-			}
-			if err != nil {
-				if wildcard {
-					log.Printf("skipping %s: %v", a, err)
-					continue
-				}
-				log.Fatalf("listen %s: %v", a, err)
-			}
-			for i := 0; i < runtime.NumCPU(); i++ {
-				go serveUDP(pc.(*net.UDPConn))
-			}
-			go serveTCP(l)
-			log.Printf("listening on %s (udp+tcp)", a)
-			bound++
-		}
+	ls := &listeners{specs: listen, bound: map[string]*binding{}, failed: map[string]bool{}}
+	if err := ls.sync(true); err != nil {
+		log.Fatal(err)
 	}
-	if bound == 0 {
+	if len(ls.bound) == 0 {
 		log.Fatal("could not listen on any address")
 	}
+	go func() {
+		for range time.Tick(*rescan) {
+			ls.sync(false)
+		}
+	}()
 
 	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(sig, syscall.SIGHUP, syscall.SIGUSR1, syscall.SIGINT, syscall.SIGTERM)
 	for s := range sig {
+		if s == syscall.SIGUSR1 {
+			stats.report()
+			continue
+		}
 		if s != syscall.SIGHUP {
 			log.Printf("%v, exiting", s)
 			return
