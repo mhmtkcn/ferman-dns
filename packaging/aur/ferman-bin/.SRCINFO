@@ -1,6 +1,6 @@
 pkgbase = ferman-bin
 	pkgdesc = Small authoritative-only DNS server
-	pkgver = 0.5.0
+	pkgver = 0.6.0
 	pkgrel = 1
 	url = https://github.com/mhmtkcn/ferman-dns
 	arch = x86_64
@@ -8,9 +8,9 @@ pkgbase = ferman-bin
 	license = BSD-3-Clause
 	provides = ferman
 	conflicts = ferman
-	source_x86_64 = ferman-bin-0.5.0-x86_64.tar.gz::https://github.com/mhmtkcn/ferman-dns/releases/download/v0.5.0/ferman_0.5.0_linux_amd64.tar.gz
-	sha256sums_x86_64 = 97bea48ebf8914862b304319ae425bcb7f415d87edef1436b8d7b14269a13d46
-	source_aarch64 = ferman-bin-0.5.0-aarch64.tar.gz::https://github.com/mhmtkcn/ferman-dns/releases/download/v0.5.0/ferman_0.5.0_linux_arm64.tar.gz
-	sha256sums_aarch64 = 7f752146f75bc2179e9fffa50c6ad27784e5ece178a84033e136aca425cc4d7a
+	source_x86_64 = ferman-bin-0.6.0-x86_64.tar.gz::https://github.com/mhmtkcn/ferman-dns/releases/download/v0.6.0/ferman_0.6.0_linux_amd64.tar.gz
+	sha256sums_x86_64 = 0633850cc3eb1980c461f01b3e1995690ba631120d035c933ea919e04fface52
+	source_aarch64 = ferman-bin-0.6.0-aarch64.tar.gz::https://github.com/mhmtkcn/ferman-dns/releases/download/v0.6.0/ferman_0.6.0_linux_arm64.tar.gz
+	sha256sums_aarch64 = 2db01cda7e5ac4bb5d95a68e2965fe905adca364f269dd7a14cb11538dade7ea
 
 pkgname = ferman-bin
