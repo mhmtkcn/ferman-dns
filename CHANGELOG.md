@@ -4,6 +4,13 @@ All notable changes to Ferman DNS are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-12-05
+
+### Added
+- NSID (RFC 5001) and CH TXT `id.server` / `hostname.bind` (RFC 4892), so you can tell which anycast node answered; set with `-nsid` (#1)
+- SLSA build provenance for every release file, checkable with `gh attestation verify` (#3)
+- `tests/run.sh` and the zone fixture the test suite runs against
+
 ## [0.1.0] - 2026-12-05
 
 First release.
@@ -18,4 +25,5 @@ First release.
 - `-check` to validate zones, `-version` to print the version
 - Hardened systemd unit, man page, and .deb and .rpm packages
 
+[0.2.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.2.0
 [0.1.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.1.0

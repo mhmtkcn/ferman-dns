@@ -24,6 +24,9 @@ for a domain.
   zones keep serving.
 - Binds each local address separately, so replies always leave from the
   address that was queried (multi-homed and anycast hosts).
+- Says which node answered: NSID (RFC 5001) and `CH TXT id.server` /
+  `hostname.bind` (RFC 4892), for anycast debugging. `version.bind` is
+  refused, so nothing about the software leaks.
 
 ## What it does not do
 
@@ -86,6 +89,7 @@ After editing a zone, bump the SOA serial and run:
 
     -zones DIR     directory of *.zone files (default /etc/ferman/zones)
     -listen ADDR   address to listen on, repeatable (default ":53")
+    -nsid NAME     name given in NSID and CH TXT id.server (default: host name; "" turns it off)
     -check         parse the zones, report errors, exit
     -version       print the version and exit
 
@@ -93,13 +97,30 @@ After editing a zone, bump the SOA serial and run:
 an address later, restart the service. To pin it, pass addresses
 explicitly: `-listen 192.0.2.53:53 -listen [2001:db8::53]:53`.
 
+## Which node answered?
+
+On an anycast address every node looks the same from outside. Ask it:
+
+    dig @198.51.100.53 id.server CH TXT +short
+    dig @198.51.100.53 example.com +nsid
+
+Both return the host name, or what you set with `-nsid`. The NSID is only
+sent to clients that ask for it.
+
+## Verify a download
+
+Every file in a release comes with SLSA build provenance, signed by the
+GitHub Actions run that built it:
+
+    gh attestation verify ferman_0.2.0_amd64.deb --owner mhmtkcn
+
 ## Test
 
     dig @127.0.0.1 example.com SOA +norec
 
-`tests/smoke.py` is the functional and fuzz suite (needs `dnspython`). It expects
-the server on 127.0.0.1:5354 and takes a scratch directory holding `pid` and
-`zones/` as its argument; read the top of the file before running it.
+`tests/run.sh` builds Ferman, serves the zone in `tests/zones` on
+127.0.0.1:5354 and runs `tests/smoke.py`, the functional and fuzz suite
+(needs `dnspython`).
 
 ## License
 

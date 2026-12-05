@@ -1,4 +1,4 @@
-.TH FERMAN 8 "2026-12-05" "Ferman DNS 0.1.0" "System Administration"
+.TH FERMAN 8 "2026-12-05" "Ferman DNS 0.2.0" "System Administration"
 .SH NAME
 ferman \- small authoritative-only DNS server
 .SH SYNOPSIS
@@ -30,6 +30,17 @@ Address and port to listen on, for UDP and TCP. May be given more than
 once. The default,
 .BR :53 ,
 listens on every address the host has at startup.
+.TP
+.BI \-nsid " name"
+Name this server gives when a client sends an EDNS NSID option (RFC 5001)
+or asks for TXT records of
+.B id.server
+or
+.B hostname.bind
+in class CHAOS (RFC 4892). Default: the host name. An empty string turns
+both off. Other CHAOS queries, including
+.BR version.bind ,
+are refused.
 .TP
 .B \-check
 Parse the zone files, report any errors, and exit.
