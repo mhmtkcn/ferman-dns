@@ -1,0 +1,82 @@
+# GoReleaser configuration: builds release archives, .deb and .rpm
+# packages and checksums when a v* tag is pushed. See .github/workflows.
+version: 2
+project_name: ferman
+
+builds:
+  - id: ferman
+    binary: ferman
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+      - CHANGELOG.md
+      - man/ferman.8
+      - ferman.service
+      - zones/example.com.zone
+
+checksum:
+  name_template: SHA256SUMS
+
+nfpms:
+  - id: packages
+    package_name: ferman
+    file_name_template: "{{ .ConventionalFileName }}"
+    vendor: Mehmet Akcin
+    homepage: https://github.com/mhmtkcn/ferman-dns
+    maintainer: Mehmet Akcin <mhmtkcn@users.noreply.github.com>
+    description: Small authoritative-only DNS server. One static binary, no dependencies.
+    license: BSD-3-Clause
+    section: net
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/bin
+    contents:
+      - src: packaging/ferman.service
+        dst: /usr/lib/systemd/system/ferman.service
+      - src: man/ferman.8
+        dst: /usr/share/man/man8/ferman.8
+      - src: LICENSE
+        dst: /usr/share/doc/ferman/copyright
+      - src: README.md
+        dst: /usr/share/doc/ferman/README.md
+      - src: CHANGELOG.md
+        dst: /usr/share/doc/ferman/CHANGELOG.md
+      - dst: /etc/ferman/zones
+        type: dir
+        file_info:
+          mode: 0755
+      - src: zones/example.com.zone
+        dst: /usr/share/doc/ferman/examples/example.com.zone
+    scripts:
+      postinstall: packaging/postinstall.sh
+      postremove: packaging/postremove.sh
+
+release:
+  github:
+    owner: mhmtkcn
+    name: ferman-dns
+  header: |
+    Ferman DNS {{ .Version }}. See [CHANGELOG.md](https://github.com/mhmtkcn/ferman-dns/blob/main/CHANGELOG.md) for what changed.
+
+    Install on Debian or Ubuntu with `sudo apt install ./ferman_{{ .Version }}_amd64.deb`, or on Fedora, RHEL and similar with `sudo dnf install ./ferman-{{ .Version }}-1.x86_64.rpm`. Then read `man ferman`.
+
+changelog:
+  disable: true

@@ -1,0 +1,73 @@
+.TH FERMAN 8 "2026-12-05" "Ferman DNS 0.1.0" "System Administration"
+.SH NAME
+ferman \- small authoritative-only DNS server
+.SH SYNOPSIS
+.B ferman
+[\fB\-zones\fR \fIdir\fR]
+[\fB\-listen\fR \fIaddr\fR]...
+[\fB\-check\fR]
+.br
+.B ferman \-version
+.SH DESCRIPTION
+.B ferman
+answers DNS queries for the zones it holds, over UDP and TCP. It reads
+standard RFC 1035 zone files, one per zone, and never recurses: a query
+for a name outside its zones gets REFUSED.
+.PP
+Each file in the zone directory is named after its zone with a
+.I .zone
+suffix, for example
+.IR example.com.zone .
+The file name sets the starting origin.
+.SH OPTIONS
+.TP
+.BI \-zones " dir"
+Directory of zone files. Default:
+.IR /etc/ferman/zones .
+.TP
+.BI \-listen " addr"
+Address and port to listen on, for UDP and TCP. May be given more than
+once. The default,
+.BR :53 ,
+listens on every address the host has at startup.
+.TP
+.B \-check
+Parse the zone files, report any errors, and exit.
+.TP
+.B \-version
+Print the version and exit.
+.SH ZONE FILES
+Supported record types are SOA, NS, A, AAAA, CNAME, MX, TXT, PTR, SRV and
+CAA, plus any other type in RFC 3597 generic form
+(\fBTYPE65 \e# 3 000100\fR). The \fB$ORIGIN\fR and \fB$TTL\fR directives,
+\fB@\fR, relative names, parentheses, comments and TTL units such as
+\fB1h\fR and \fB1w\fR are understood. Each zone needs one SOA record and
+at least one NS record at its apex.
+.SH SIGNALS
+.TP
+.B SIGHUP
+Reload all zones. If any zone fails to parse, the previous zones stay in
+service and the error is logged.
+.SH FILES
+.TP
+.I /etc/ferman/zones
+Default zone directory.
+.SH LIMITATIONS
+No DNSSEC signing, no zone transfers or NOTIFY, no dynamic updates and no
+response rate limiting.
+.SH EXAMPLES
+Validate zones, then reload a running server:
+.PP
+.RS
+.nf
+ferman \-check
+systemctl reload ferman
+.fi
+.RE
+.SH SEE ALSO
+.BR peyk (8),
+.BR zamantp (8)
+.PP
+https://github.com/mhmtkcn/ferman\-dns
+.SH LICENSE
+BSD 3-Clause.

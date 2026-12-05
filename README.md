@@ -44,6 +44,29 @@ Cross-compile for ARM servers with `GOARCH=arm64`.
 
 ## Install
 
+### From a package
+
+Download the package for your system from the
+[latest release](https://github.com/mhmtkcn/ferman-dns/releases/latest), then:
+
+    sudo apt install ./ferman_0.1.0_amd64.deb        # Debian, Ubuntu
+    sudo dnf install ./ferman-0.1.0-1.x86_64.rpm     # Fedora, RHEL, Rocky, Alma
+
+ARM64 packages (`arm64` / `aarch64`) are there too. Each release also has
+plain `.tar.gz` archives and a `SHA256SUMS` file.
+
+On macOS, or with Homebrew on Linux:
+
+    brew install mhmtkcn/tap/ferman
+
+The package installs the binary to `/usr/bin`, a systemd unit and the man
+page (`man ferman`). It does not start the service. Put your zone files in
+`/etc/ferman/zones` (there is an example in
+`/usr/share/doc/ferman/examples`), run `sudo ferman -check`, then `sudo
+systemctl enable --now ferman`.
+
+### From source
+
     install -m 755 ferman /usr/local/bin/
     mkdir -p /etc/ferman/zones
     cp zones/example.com.zone /etc/ferman/zones/yourdomain.com.zone
@@ -64,6 +87,7 @@ After editing a zone, bump the SOA serial and run:
     -zones DIR     directory of *.zone files (default /etc/ferman/zones)
     -listen ADDR   address to listen on, repeatable (default ":53")
     -check         parse the zones, report errors, exit
+    -version       print the version and exit
 
 `-listen :53` listens on every address the host has at startup. If you add
 an address later, restart the service. To pin it, pass addresses

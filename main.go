@@ -28,6 +28,9 @@ import (
 	"time"
 )
 
+// version is set at build time with -ldflags "-X main.version=..."
+var version = "dev"
+
 const (
 	typeA     = 1
 	typeNS    = 2
@@ -1049,7 +1052,12 @@ func main() {
 	flag.Var(&listen, "listen", "address to listen on, UDP and TCP; repeatable (default \":53\", meaning every local address)")
 	dir := flag.String("zones", "/etc/ferman/zones", "directory of *.zone files")
 	check := flag.Bool("check", false, "parse the zones, report errors, and exit")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println("ferman", version)
+		return
+	}
 	log.SetFlags(0)
 
 	zs, err := loadDir(*dir)

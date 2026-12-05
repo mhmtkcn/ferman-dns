@@ -1,0 +1,21 @@
+# Changelog
+
+All notable changes to Ferman DNS are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
+follow [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-05
+
+First release.
+
+### Added
+- Authoritative-only DNS server over UDP and TCP, reading standard RFC 1035 zone files
+- Record types SOA, NS, A, AAAA, CNAME, MX, TXT, PTR, SRV, CAA, and any other type in RFC 3597 generic form
+- Wildcards, empty non-terminals, CNAME chasing, delegations with glue
+- NXDOMAIN and NODATA answers with the SOA and negative-caching TTL
+- EDNS0, truncation with TCP fallback, name compression, 0x20 case preservation, minimal ANY answers (RFC 8482)
+- Atomic zone reload on SIGHUP that keeps the old zones if a new one fails to parse
+- `-check` to validate zones, `-version` to print the version
+- Hardened systemd unit, man page, and .deb and .rpm packages
+
+[0.1.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.1.0
