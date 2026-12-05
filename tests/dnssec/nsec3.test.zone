@@ -1,0 +1,14 @@
+; Signed with NSEC3 by ldns-signzone (Ed25519).
+$ORIGIN nsec3.test.
+$TTL 300
+@       SOA   ns1 hostmaster 2026120501 3600 900 604800 300
+@       NS    ns1
+ns1     A     127.0.0.1
+www     A     192.0.2.10
+www     AAAA  2001:db8::10
+mail    MX    10 www
+alias   CNAME www
+*.wild  TXT   "from the wildcard"
+a.b     TXT   "below the empty non-terminal b"
+ext     NS    ns.ext
+ns.ext  A     192.0.2.53

@@ -4,6 +4,18 @@ All notable changes to Ferman DNS are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-05
+
+### Added
+- DNSSEC: serves zones signed elsewhere (ldns-signzone, dnssec-signzone, Knot, OpenDNSSEC). DS, DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM, CDS and CDNSKEY in zone files (#7)
+- Clients that set the DO bit get signatures with every answer and the DO bit echoed; clients that don't never see a DNSSEC record
+- Referrals to a signed child carry its DS and their signatures; DS queries are answered from the parent side of a delegation, even when Ferman serves the child too (RFC 4035 3.1.4.1)
+- AXFR sends signatures and NSEC3 records, so secondaries get the whole signed zone
+- `tests/dnssec.sh`: zones signed by two signers with ECDSA P-256, Ed25519 and RSA, validated by Unbound from trust anchors, including a secure delegation and a tampered record that must fail
+
+### Changed
+- ANY queries with the DO bit get one real, signed RRset instead of the RFC 8482 HINFO, so the answer can be validated
+
 ## [0.6.0] - 2026-12-05
 
 ### Added
@@ -53,6 +65,7 @@ First release.
 - `-check` to validate zones, `-version` to print the version
 - Hardened systemd unit, man page, and .deb and .rpm packages
 
+[0.7.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.7.0
 [0.6.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.6.0
 [0.5.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.5.0
 [0.4.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.4.0

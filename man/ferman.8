@@ -79,12 +79,20 @@ Parse the zone files, report any errors, and exit.
 .B \-version
 Print the version and exit.
 .SH ZONE FILES
-Supported record types are SOA, NS, A, AAAA, CNAME, MX, TXT, PTR, SRV and
-CAA, plus any other type in RFC 3597 generic form
+Supported record types are SOA, NS, A, AAAA, CNAME, MX, TXT, PTR, SRV,
+CAA, DS, DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM, CDS and CDNSKEY, plus any
+other type in RFC 3597 generic form
 (\fBTYPE65 \e# 3 000100\fR). The \fB$ORIGIN\fR and \fB$TTL\fR directives,
 \fB@\fR, relative names, parentheses, comments and TTL units such as
 \fB1h\fR and \fB1w\fR are understood. Each zone needs one SOA record and
 at least one NS record at its apex.
+.SH DNSSEC
+Zones signed by another tool (ldns\-signzone, dnssec\-signzone, Knot,
+OpenDNSSEC) are served as they are. Clients that set the DO bit get the
+signatures with every answer, the signed DS at referrals, and DS answers
+from the parent side of a delegation. Signatures are never checked or
+interpreted, so any algorithm works. Re\-sign zones before their
+signatures expire and reload with SIGHUP.
 .SH SIGNALS
 .TP
 .B SIGUSR1
@@ -98,7 +106,7 @@ service and the error is logged.
 .I /etc/ferman/zones
 Default zone directory.
 .SH LIMITATIONS
-No DNSSEC signing, no IXFR, no secondary role, and no dynamic updates.
+No DNSSEC signing (sign with another tool), no IXFR, no secondary role, and no dynamic updates.
 .SH EXAMPLES
 Validate zones, then reload a running server:
 .PP

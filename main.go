@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -33,21 +34,29 @@ import (
 var version = "dev"
 
 const (
-	typeA     = 1
-	typeNS    = 2
-	typeCNAME = 5
-	typeSOA   = 6
-	typePTR   = 12
-	typeHINFO = 13
-	typeMX    = 15
-	typeTXT   = 16
-	typeAAAA  = 28
-	typeSRV   = 33
-	typeOPT   = 41
-	typeIXFR  = 251
-	typeAXFR  = 252
-	typeANY   = 255
-	typeCAA   = 257
+	typeA          = 1
+	typeNS         = 2
+	typeCNAME      = 5
+	typeSOA        = 6
+	typePTR        = 12
+	typeHINFO      = 13
+	typeMX         = 15
+	typeTXT        = 16
+	typeAAAA       = 28
+	typeSRV        = 33
+	typeOPT        = 41
+	typeDS         = 43
+	typeRRSIG      = 46
+	typeNSEC       = 47
+	typeDNSKEY     = 48
+	typeNSEC3      = 50
+	typeNSEC3PARAM = 51
+	typeCDS        = 59
+	typeCDNSKEY    = 60
+	typeIXFR       = 251
+	typeAXFR       = 252
+	typeANY        = 255
+	typeCAA        = 257
 
 	rcNoError  = 0
 	rcFormErr  = 1
@@ -64,6 +73,8 @@ const (
 var typeByName = map[string]uint16{
 	"A": typeA, "NS": typeNS, "CNAME": typeCNAME, "SOA": typeSOA, "PTR": typePTR,
 	"MX": typeMX, "TXT": typeTXT, "AAAA": typeAAAA, "SRV": typeSRV, "CAA": typeCAA,
+	"DS": typeDS, "RRSIG": typeRRSIG, "NSEC": typeNSEC, "DNSKEY": typeDNSKEY,
+	"NSEC3": typeNSEC3, "NSEC3PARAM": typeNSEC3PARAM, "CDS": typeCDS, "CDNSKEY": typeCDNSKEY,
 }
 
 // rr is one resource record. Names are lowercase, fully qualified, with a
@@ -83,6 +94,16 @@ type zone struct {
 	recs    map[string]map[uint16][]rr
 	nodes   map[string]bool // every name that exists, including empty non-terminals
 	hasCuts bool            // zone contains delegations
+
+	// DNSSEC, for zones signed elsewhere. Signatures are served as they are
+	// and never checked or interpreted here, so any signing algorithm works,
+	// including post-quantum ones not yet defined.
+	signed bool                       // the apex has a DNSKEY
+	sigs   map[string]map[uint16][]rr // RRSIGs by owner and covered type
+	dnssec []rr                       // RRSIGs and NSEC3 records, for AXFR
+	nsec   []string                   // owners of NSEC records, canonical order
+	nsec3  []nsec3Rec                 // NSEC3 records, by hashed owner
+	n3     *nsec3Param                // hashing parameters, if the zone uses NSEC3
 }
 
 type zoneSet map[string]*zone
@@ -431,6 +452,116 @@ func makeRR(owner, typ string, ttl uint32, a []token, origin string) (rr, error)
 			}
 			r.data = binary.BigEndian.AppendUint32(r.data, v)
 		}
+	case "DS", "CDS":
+		if len(a) < 4 {
+			return r, fmt.Errorf("%s needs key tag, algorithm, digest type and digest", typ)
+		}
+		if r.data, err = numbers(a[:3], 16, 8, 8); err != nil {
+			return r, err
+		}
+		d, e := hex.DecodeString(joined(a[3:]))
+		if e != nil {
+			return r, fmt.Errorf("bad %s digest", typ)
+		}
+		r.data = append(r.data, d...)
+	case "DNSKEY", "CDNSKEY":
+		if len(a) < 4 {
+			return r, fmt.Errorf("%s needs flags, protocol, algorithm and key", typ)
+		}
+		if r.data, err = numbers(a[:3], 16, 8, 8); err != nil {
+			return r, err
+		}
+		k, e := base64.StdEncoding.DecodeString(joined(a[3:]))
+		if e != nil {
+			return r, fmt.Errorf("bad %s key: %v", typ, e)
+		}
+		r.data = append(r.data, k...)
+	case "RRSIG":
+		if len(a) < 9 {
+			return r, errors.New("RRSIG needs 9 fields")
+		}
+		cov, e := typeNumber(a[0].s)
+		if e != nil {
+			return r, e
+		}
+		r.data = binary.BigEndian.AppendUint16(nil, cov)
+		b, e := numbers(a[1:3], 8, 8)
+		if e != nil {
+			return r, e
+		}
+		r.data = append(r.data, b...)
+		ottl, e := strconv.ParseUint(a[3].s, 10, 32)
+		if e != nil {
+			return r, fmt.Errorf("bad RRSIG original TTL %q", a[3].s)
+		}
+		r.data = binary.BigEndian.AppendUint32(r.data, uint32(ottl))
+		for _, t := range a[4:6] {
+			v, e := sigTime(t.s)
+			if e != nil {
+				return r, e
+			}
+			r.data = binary.BigEndian.AppendUint32(r.data, v)
+		}
+		if b, e = numbers(a[6:7], 16); e != nil {
+			return r, e
+		}
+		r.data = append(r.data, b...)
+		signer, e := absName(a[7].s, origin)
+		if e != nil {
+			return r, e
+		}
+		r.data = append(r.data, wireName(signer)...)
+		sig, e := base64.StdEncoding.DecodeString(joined(a[8:]))
+		if e != nil {
+			return r, fmt.Errorf("bad RRSIG signature: %v", e)
+		}
+		r.data = append(r.data, sig...)
+	case "NSEC":
+		if len(a) < 1 {
+			return r, errors.New("NSEC needs a next name")
+		}
+		next, e := absName(a[0].s, origin)
+		if e != nil {
+			return r, e
+		}
+		bm, e := typeBitmap(a[1:])
+		if e != nil {
+			return r, e
+		}
+		r.data = append(wireName(next), bm...)
+	case "NSEC3", "NSEC3PARAM":
+		n := 4
+		if typ == "NSEC3" {
+			n = 5
+		}
+		if len(a) < n {
+			return r, fmt.Errorf("%s needs at least %d fields", typ, n)
+		}
+		if r.data, err = numbers(a[:3], 8, 8, 16); err != nil {
+			return r, err
+		}
+		salt := []byte{}
+		if a[3].s != "-" {
+			if salt, err = hex.DecodeString(a[3].s); err != nil || len(salt) > 255 {
+				return r, fmt.Errorf("bad %s salt", typ)
+			}
+		}
+		r.data = append(append(r.data, byte(len(salt))), salt...)
+		if typ == "NSEC3PARAM" {
+			if len(a) != 4 {
+				return r, errors.New("NSEC3PARAM needs 4 fields")
+			}
+			break
+		}
+		h, e := base32hex.DecodeString(strings.ToUpper(a[4].s))
+		if e != nil || len(h) == 0 || len(h) > 255 {
+			return r, errors.New("bad NSEC3 next hashed owner")
+		}
+		bm, e := typeBitmap(a[5:])
+		if e != nil {
+			return r, e
+		}
+		r.data = append(append(append(r.data, byte(len(h))), h...), bm...)
 	default:
 		// RFC 3597 generic syntax: TYPE65 \# 4 0a000001
 		num, e := strconv.ParseUint(strings.TrimPrefix(typ, "TYPE"), 10, 16)
@@ -529,7 +660,7 @@ func parseZone(text, origin string) (*zone, error) {
 }
 
 func buildZone(recs []rr) (*zone, error) {
-	z := &zone{recs: map[string]map[uint16][]rr{}, nodes: map[string]bool{}}
+	z := &zone{recs: map[string]map[uint16][]rr{}, nodes: map[string]bool{}, sigs: map[string]map[uint16][]rr{}}
 	for _, r := range recs {
 		if r.typ == typeSOA {
 			if z.apex != "" {
@@ -544,6 +675,26 @@ func buildZone(recs []rr) (*zone, error) {
 	for _, r := range recs {
 		if !inZone(r.name, z.apex) {
 			return nil, fmt.Errorf("%s is outside zone %s", r.name, z.apex)
+		}
+		// Signatures and NSEC3 records live beside the tree: NSEC3 owner
+		// names are hashes and must not become names that exist.
+		switch r.typ {
+		case typeRRSIG:
+			if len(r.data) < 19 {
+				return nil, fmt.Errorf("%s: RRSIG too short", r.name)
+			}
+			if !z.addSig(r) {
+				continue
+			}
+			z.dnssec = append(z.dnssec, r)
+			continue
+		case typeNSEC3:
+			if len(r.data) < 6 {
+				return nil, fmt.Errorf("%s: NSEC3 too short", r.name)
+			}
+			z.nsec3 = append(z.nsec3, nsec3Rec{rr: r})
+			z.dnssec = append(z.dnssec, r)
+			continue
 		}
 		sets := z.recs[r.name]
 		if sets == nil {
@@ -570,7 +721,11 @@ func buildZone(recs []rr) (*zone, error) {
 		}
 	}
 	for name, sets := range z.recs {
-		if cn := sets[typeCNAME]; len(cn) > 0 && (len(cn) > 1 || len(sets) > 1) {
+		others := len(sets)
+		if len(sets[typeNSEC]) > 0 {
+			others-- // NSEC may sit beside a CNAME (RFC 4035 2.5)
+		}
+		if cn := sets[typeCNAME]; len(cn) > 0 && (len(cn) > 1 || others > 1) {
 			return nil, fmt.Errorf("%s: CNAME cannot coexist with other records", name)
 		}
 		if name != z.apex && len(sets[typeNS]) > 0 {
@@ -581,6 +736,9 @@ func buildZone(recs []rr) (*zone, error) {
 		return nil, errors.New("no NS records at the zone apex")
 	}
 	z.soa = z.recs[z.apex][typeSOA][0]
+	if err := z.indexDNSSEC(); err != nil {
+		return nil, err
+	}
 	if m := binary.BigEndian.Uint32(z.soa.data[len(z.soa.data)-4:]); m < z.soa.ttl {
 		z.soa.ttl = m
 	}
@@ -678,25 +836,42 @@ func chaosID(qname string, qtype uint16) (result, bool) {
 }
 
 // resolve answers one question. ok is false when we are not authoritative
-// for the name at all (REFUSED).
-func resolve(zs zoneSet, qname string, qtype uint16) (res result, ok bool) {
+// for the name at all (REFUSED). With do (the DNSSEC OK bit), answers from
+// signed zones carry their signatures and the proofs a validator needs.
+func resolve(zs zoneSet, qname string, qtype uint16, do bool) (res result, ok bool) {
 	z := findZone(zs, qname)
 	if z == nil {
 		return res, false
 	}
+	// DS records belong to the parent side of a zone cut (RFC 4035 3.1.4.1):
+	// when both sides are served here, the parent answers.
+	if qtype == typeDS && z.apex == qname && qname != "." {
+		if pz := findZone(zs, parent(qname)); pz != nil {
+			z = pz
+		}
+	}
 	res.aa = true
 	name := qname
 	for hop := 0; ; hop++ {
-		if cut := z.findCut(name); cut != "" {
+		sdo := do && z.signed
+		cut := z.findCut(name)
+		if cut != "" && !(cut == name && qtype == typeDS) {
 			// Referral: we are not authoritative below the cut.
 			res.aa = len(res.answer) > 0
-			res.authority = z.recs[cut][typeNS]
-			for _, ns := range res.authority {
+			res.authority = append(res.authority, z.recs[cut][typeNS]...)
+			if sdo {
+				if ds := z.recs[cut][typeDS]; len(ds) > 0 {
+					res.authority = z.withSigs(res.authority, ds, cut, cut, true)
+				} else {
+					res.authority = append(res.authority, z.noDS(cut)...)
+				}
+			}
+			for _, ns := range z.recs[cut][typeNS] {
 				res.additional = addrs(zs, res.additional, ns.target)
 			}
 			return res, true
 		}
-		sets := z.recs[name]
+		sets, owner := z.recs[name], name
 		if !z.nodes[name] {
 			// Name does not exist: look for a wildcard at the closest encloser.
 			ce := parent(name)
@@ -709,39 +884,75 @@ func resolve(zs zoneSet, qname string, qtype uint16) (res result, ok bool) {
 			}
 			if !z.nodes[wc] {
 				res.rcode = rcNXDomain
-				res.authority = []rr{z.soa}
+				res.authority = z.negative(res.authority, sdo)
+				if sdo {
+					res.authority = append(res.authority, z.nxdomain(name, ce)...)
+				}
 				return res, true
 			}
-			sets = z.recs[wc]
+			sets, owner = z.recs[wc], wc
+			if sdo {
+				// Prove the exact name does not exist, so the wildcard applies.
+				res.authority = append(res.authority, z.wildcardAnswer(name, ce)...)
+			}
 		}
 		if cn := sets[typeCNAME]; len(cn) > 0 && qtype != typeCNAME {
-			r := cn[0]
-			r.name = name
-			res.answer = append(res.answer, r)
-			nz := findZone(zs, r.target)
+			res.answer = z.withSigs(res.answer, cn[:1], owner, name, sdo)
+			target := cn[0].target
+			nz := findZone(zs, target)
 			if nz == nil || hop >= maxCNAMEHops {
 				return res, true // target is someone else's; the resolver follows it
 			}
-			z, name = nz, r.target
+			z, name = nz, target
 			continue
 		}
 		set := sets[qtype]
+		if qtype == typeRRSIG {
+			for _, t := range sortedTypes(z.sigs[owner]) {
+				set = append(set, z.sigs[owner][t]...)
+			}
+		}
 		if qtype == typeANY && len(sets) > 0 {
-			set = []rr{{typ: typeHINFO, ttl: 3600, data: hinfo8482}} // RFC 8482
+			if sdo {
+				// RFC 8482 allows any one RRset; a real one can be validated.
+				set = sets[sortedTypes(sets)[0]]
+			} else {
+				set = []rr{{typ: typeHINFO, ttl: 3600, data: hinfo8482}}
+			}
 		}
 		if len(set) == 0 {
-			res.authority = []rr{z.soa} // NODATA
+			res.authority = z.negative(res.authority, sdo) // NODATA
+			if sdo {
+				res.authority = append(res.authority, z.nodata(name, owner, qtype)...)
+			}
 			return res, true
 		}
+		res.answer = z.withSigs(res.answer, set, owner, name, sdo && qtype != typeRRSIG)
 		for _, r := range set {
-			r.name = name
-			res.answer = append(res.answer, r)
 			if r.target != "" && r.typ != typePTR {
 				res.additional = addrs(zs, res.additional, r.target)
 			}
 		}
 		return res, true
 	}
+}
+
+// negative adds the SOA for an NXDOMAIN or NODATA answer, signed if asked.
+func (z *zone) negative(out []rr, do bool) []rr {
+	out = append(out, z.soa)
+	if do {
+		out = append(out, z.sigsFor(z.apex, typeSOA, z.apex, z.soa.ttl)...)
+	}
+	return out
+}
+
+func sortedTypes[T any](m map[uint16]T) []uint16 {
+	out := make([]uint16, 0, len(m))
+	for t := range m {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
 }
 
 // ---------------------------------------------------------------- wire
@@ -884,7 +1095,7 @@ func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
 	qend := off + 4
 
 	// EDNS0: find an OPT record in the additional section.
-	edns, limit, rcode, wantNSID := false, 512, rcNoError, false
+	edns, limit, rcode, wantNSID, do := false, 512, rcNoError, false, false
 	nAnNs := int(binary.BigEndian.Uint16(req[6:])) + int(binary.BigEndian.Uint16(req[8:]))
 	nAr := int(binary.BigEndian.Uint16(req[10:]))
 	off = qend
@@ -902,6 +1113,7 @@ func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
 			if ttl>>16&0xFF != 0 {
 				rcode = rcBadVers
 			}
+			do = ttl&0x8000 != 0 // DNSSEC OK (RFC 3225)
 			// Options: an empty NSID option asks who we are.
 			if req[off] == 0 {
 				for o := req[off+11 : end]; len(o) >= 4; {
@@ -935,13 +1147,17 @@ func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
 		res.rcode = rcRefused
 	default:
 		var ok bool
-		if res, ok = resolve(zs, qname, qtype); !ok {
+		if res, ok = resolve(zs, qname, qtype, do); !ok {
 			res = result{rcode: rcRefused}
 		} else {
 			stats.zone(findZone(zs, qname).apex)
 		}
 	}
 
+	var doFlag byte
+	if do {
+		doFlag = 0x80 // echoed back (RFC 3225)
+	}
 	build := func(an, ns, ar []rr, tc bool) []byte {
 		p := packer{buf: make([]byte, 12, 512), comp: make(map[string]int, 8)}
 		copy(p.buf, req[:2])
@@ -959,7 +1175,7 @@ func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
 		nar := len(ar)
 		if edns {
 			p.buf = append(p.buf, 0, 0, typeOPT, maxUDPPayload>>8, maxUDPPayload&0xFF,
-				byte(res.rcode>>4), 0, 0, 0)
+				byte(res.rcode>>4), 0, doFlag, 0)
 			if wantNSID && len(serverID) > 0 {
 				p.buf = binary.BigEndian.AppendUint16(p.buf, uint16(4+len(serverID)))
 				p.buf = binary.BigEndian.AppendUint16(p.buf, optNSID)

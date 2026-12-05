@@ -1,0 +1,20 @@
+; Signed with NSEC by ldns-signzone (ECDSA P-256). See tests/dnssec.sh.
+$ORIGIN nsec.test.
+$TTL 300
+@       SOA   ns1 hostmaster 2026120501 3600 900 604800 300
+@       NS    ns1
+ns1     A     127.0.0.1
+www     A     192.0.2.10
+www     AAAA  2001:db8::10
+mail    MX    10 www
+alias   CNAME www
+*.wild  TXT   "from the wildcard"
+a.b     TXT   "below the empty non-terminal b"
+; secure delegation: the child is signed and its DS is added here
+sec     NS    ns1.sec
+ns1.sec A     127.0.0.1
+; insecure delegations: no DS
+insec   NS    ns1.insec
+ns1.insec A   127.0.0.1
+ext     NS    ns.ext
+ns.ext  A     192.0.2.53

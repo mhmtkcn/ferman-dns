@@ -81,9 +81,9 @@ release:
 
     Install on Debian or Ubuntu with `sudo apt install ./ferman_{{ .Version }}_amd64.deb`, or on Fedora, RHEL and similar with `sudo dnf install ./ferman-{{ .Version }}-1.x86_64.rpm`. Then read `man ferman`.
   footer: |
-    **Post-quantum status: ready.** Ferman uses no public-key cryptography on the wire. Zone-transfer signing (TSIG) uses shared-secret HMAC-SHA256 or HMAC-SHA512, which a quantum computer cannot meaningfully weaken.
+    **Post-quantum status: ready.** Ferman uses no public-key cryptography of its own: zone-transfer signing (TSIG) uses shared-secret HMAC-SHA256 or HMAC-SHA512. DNSSEC zones signed elsewhere are served without Ferman reading the signature algorithm, so post-quantum algorithms will work unchanged once standardized.
 
-    Not post-quantum yet: DNSSEC signing is not supported yet (#7). Today's DNSSEC algorithms (RSA, ECDSA, Ed25519) are not post-quantum, and post-quantum DNSSEC is still an IETF draft. Release signatures and build provenance are not post-quantum yet (they use ECDSA through Sigstore); ML-DSA signing is planned.
+    Not post-quantum yet: the DNSSEC algorithms in use today (RSA, ECDSA, Ed25519) are not post-quantum, and post-quantum DNSSEC is still an IETF draft; that changes in the signer and the validators. Release signatures and build provenance are not post-quantum yet (they use ECDSA through Sigstore); ML-DSA signing is planned.
 
 changelog:
   disable: true

@@ -11,16 +11,20 @@ for a domain.
 
 ## Post-quantum status
 
-**Post-quantum ready.** Ferman uses no public-key cryptography on the wire. Zone-transfer signing (TSIG) uses shared-secret HMAC-SHA256 or HMAC-SHA512, which a quantum computer cannot meaningfully weaken.
+**Post-quantum ready.** Ferman uses no public-key cryptography of its own: zone-transfer signing (TSIG) uses shared-secret HMAC-SHA256 or HMAC-SHA512, which a quantum computer cannot meaningfully weaken. DNSSEC zones signed elsewhere are served without Ferman ever reading the signature algorithm, so zones signed with a post-quantum algorithm will be served unchanged once one is standardized.
 
-Not post-quantum yet: DNSSEC signing is not supported yet ([#7](https://github.com/mhmtkcn/ferman-dns/issues/7)). Today's DNSSEC algorithms (RSA, ECDSA, Ed25519) are not post-quantum, and post-quantum DNSSEC is still an IETF draft. Release signatures and build provenance are not post-quantum yet (they use ECDSA through Sigstore); ML-DSA signing is planned.
+Not post-quantum yet: the DNSSEC algorithms in use today (RSA, ECDSA, Ed25519) are not post-quantum, and post-quantum DNSSEC is still an IETF draft; that changes in the signer and the validators, not in Ferman. Release signatures and build provenance are not post-quantum yet (they use ECDSA through Sigstore); ML-DSA signing is planned.
 
 ## What it does
 
 - Standard RFC 1035 zone files: `$ORIGIN`, `$TTL`, `@`, relative names,
   parentheses, TTL units (`1h`, `15m`, `1w`)
-- Record types: SOA, NS, A, AAAA, CNAME, MX, TXT, PTR, SRV, CAA, plus any
-  other type through RFC 3597 generic syntax (`TYPE65 \# 3 000100`)
+- Record types: SOA, NS, A, AAAA, CNAME, MX, TXT, PTR, SRV, CAA, DS,
+  DNSKEY, RRSIG, NSEC, NSEC3, NSEC3PARAM, CDS, CDNSKEY, plus any other type
+  through RFC 3597 generic syntax (`TYPE65 \# 3 000100`)
+- DNSSEC: serves zones signed by ldns-signzone, dnssec-signzone, Knot or
+  OpenDNSSEC, with signatures for clients that set the DO bit and DS records
+  from the parent side of each delegation
 - Wildcards, empty non-terminals, CNAME chasing, delegations with glue
 - Correct NXDOMAIN / NODATA answers with the SOA and negative-caching TTL
 - EDNS0, truncation with TC and TCP fallback, name compression, 0x20 case
@@ -43,7 +47,10 @@ Not post-quantum yet: DNSSEC signing is not supported yet ([#7](https://github.c
 
 ## What it does not do
 
-- DNSSEC signing
+- DNSSEC signing: sign zones with your usual signer and point Ferman at
+  the signed files
+- NSEC and NSEC3 proofs in NXDOMAIN, NODATA and wildcard answers, so
+  validators can't yet verify those (coming next)
 - IXFR, or being a secondary itself. It is a primary only: secondaries
   fetch whole zones with AXFR.
 - Dynamic updates
@@ -150,11 +157,36 @@ Ferman uses none on the wire today:
   want more margin.
 - **Answers** are public data sent in the clear, as with every
   authoritative server; there is nothing to decrypt later.
-- **DNSSEC** is where it will matter: its signatures are RSA and elliptic
-  curve, which a quantum computer could forge. Post-quantum DNSSEC
+- **DNSSEC** is where it will matter: today's signatures are RSA and
+  elliptic curve, which a quantum computer could forge. Post-quantum DNSSEC
   algorithms are still IETF drafts with no assigned numbers, and resolvers
-  can't validate them yet. Ferman's signing is being built with the
-  algorithm as a plug-in, so one can be added when the standard exists.
+  can't validate them yet. Ferman serves signed zones without looking at
+  the algorithm, so when one exists, zones signed with it work unchanged;
+  the work is in the signer and the validators.
+
+## DNSSEC
+
+Sign zones with the tool you already use and give Ferman the signed files:
+
+    ldns-signzone -o example.com example.com.zone Kexample.com.+013+12345
+    mv example.com.zone.signed /etc/ferman/zones/example.com.zone
+    kill -HUP $(pidof ferman)
+
+or `dnssec-signzone -S -o example.com example.com.zone`, or Knot's or
+OpenDNSSEC's output. Re-sign before the signatures expire; Ferman doesn't
+watch their dates.
+
+For clients that set the DO bit, every answer from a signed zone comes with
+its RRSIG records, referrals to a signed child carry the signed DS, and a
+DS query is answered by the parent zone, even when Ferman also serves the
+child. Clients that don't ask never see a DNSSEC record. Answers too big
+for UDP (large DNSKEY sets, RSA signatures) are truncated so the resolver
+retries over TCP. AXFR sends every signature, so secondaries get the
+signed zone.
+
+Ferman never checks or interprets signatures: DNSKEY, RRSIG and DS records
+are bytes it hands out. Any algorithm works, including future post-quantum
+ones, with no change to Ferman.
 
 ## Rate limiting
 
@@ -190,6 +222,12 @@ GitHub Actions run that built it:
 `tests/xfr.sh` runs NSD as a real secondary: it fetches the zones from
 Ferman with signed AXFR, gets a signed NOTIFY on reload and fetches again.
 `ALG=hmac-sha512 sh tests/xfr.sh` runs it with the other algorithm.
+
+`tests/dnssec.sh` signs zones with two signers (ldns-signzone and BIND's
+dnssec-signzone; ECDSA P-256, Ed25519 and RSA), serves them, and has
+Unbound validate the answers from trust anchors, including a secure
+delegation to a child signed by the other tool and a tampered record that
+must fail.
 
 `tests/rebind.sh` (as root) checks that addresses added and removed at run
 time are picked up, and the counters.

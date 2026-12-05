@@ -348,6 +348,7 @@ func axfr(zs zoneSet, msg []byte, client netip.Addr) [][]byte {
 			}
 		}
 	}
+	recs = append(recs, z.dnssec...) // signatures and NSEC3 records
 	recs = append(recs, soa)
 
 	var out [][]byte

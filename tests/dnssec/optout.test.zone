@@ -1,0 +1,16 @@
+; Signed with NSEC3 opt-out by dnssec-signzone (ECDSA P-256): the
+; insecure delegations below get no NSEC3 records.
+$ORIGIN optout.test.
+$TTL 300
+@       SOA   ns1 hostmaster 2026120501 3600 900 604800 300
+@       NS    ns1
+ns1     A     127.0.0.1
+www     A     192.0.2.10
+*.wild  TXT   "from the wildcard"
+a.b     TXT   "below the empty non-terminal b"
+insec   NS    ns1.insec
+ns1.insec A   127.0.0.1
+d1      NS    ns.d1
+ns.d1   A     192.0.2.61
+x.d2    NS    ns.x.d2
+ns.x.d2 A     192.0.2.62

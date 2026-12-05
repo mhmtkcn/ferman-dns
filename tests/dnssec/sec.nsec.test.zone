@@ -1,0 +1,7 @@
+; Child of nsec.test, signed with NSEC by dnssec-signzone (Ed25519).
+$ORIGIN sec.nsec.test.
+$TTL 300
+@    SOA ns1 hostmaster 2026120501 3600 900 604800 300
+@    NS  ns1
+ns1  A   127.0.0.1
+www  A   192.0.2.20
