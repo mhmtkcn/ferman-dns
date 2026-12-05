@@ -9,6 +9,12 @@ A ferman was an Ottoman sultan's written decree: the final word, which nobody
 down the chain could overrule. An authoritative DNS answer is the same thing
 for a domain.
 
+## Post-quantum status
+
+**Post-quantum ready.** Ferman uses no public-key cryptography on the wire. Zone-transfer signing (TSIG) uses shared-secret HMAC-SHA256 or HMAC-SHA512, which a quantum computer cannot meaningfully weaken.
+
+Not post-quantum yet: DNSSEC signing is not supported yet ([#7](https://github.com/mhmtkcn/ferman-dns/issues/7)). Today's DNSSEC algorithms (RSA, ECDSA, Ed25519) are not post-quantum, and post-quantum DNSSEC is still an IETF draft. Release signatures and build provenance are not post-quantum yet (they use ECDSA through Sigstore); ML-DSA signing is planned.
+
 ## What it does
 
 - Standard RFC 1035 zone files: `$ORIGIN`, `$TTL`, `@`, relative names,
