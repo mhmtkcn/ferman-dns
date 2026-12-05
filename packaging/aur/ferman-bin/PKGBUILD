@@ -1,6 +1,6 @@
 # Maintainer: Mehmet Akcin <mhmtkcn at users dot noreply dot github dot com>
 pkgname=ferman-bin
-pkgver=0.6.0
+pkgver=0.8.0
 pkgrel=1
 pkgdesc="Small authoritative-only DNS server"
 arch=('x86_64' 'aarch64')
@@ -10,8 +10,8 @@ provides=('ferman')
 conflicts=('ferman')
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/ferman_${pkgver}_linux_amd64.tar.gz")
 source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/ferman_${pkgver}_linux_arm64.tar.gz")
-sha256sums_x86_64=('0633850cc3eb1980c461f01b3e1995690ba631120d035c933ea919e04fface52')
-sha256sums_aarch64=('2db01cda7e5ac4bb5d95a68e2965fe905adca364f269dd7a14cb11538dade7ea')
+sha256sums_x86_64=('5ffa070a278971ae6c55030beb59b4e2586422e0b7c60e4e7b07c02232e9cf8f')
+sha256sums_aarch64=('5a9e4cf427ddeafdd971264f11a99f14a8c06c935218c4eac6ec069df0486bbc')
 
 package() {
   install -Dm755 ferman "$pkgdir/usr/bin/ferman"
