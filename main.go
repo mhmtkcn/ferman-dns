@@ -1055,6 +1055,19 @@ func tcpConn(c net.Conn) {
 		if _, err := io.ReadFull(c, msg); err != nil {
 			return
 		}
+		if len(xfr.allow) > 0 {
+			client, _ := netip.ParseAddrPort(c.RemoteAddr().String())
+			if msgs := axfr(*current.Load(), msg, client.Addr()); msgs != nil {
+				for _, m := range msgs {
+					c.SetDeadline(time.Now().Add(30 * time.Second))
+					out := binary.BigEndian.AppendUint16(make([]byte, 0, len(m)+2), uint16(len(m)))
+					if _, err := c.Write(append(out, m...)); err != nil {
+						return
+					}
+				}
+				continue
+			}
+		}
 		resp := handle(*current.Load(), msg, false)
 		if resp == nil {
 			return
@@ -1390,6 +1403,10 @@ func main() {
 	flag.Var(&listen, "listen", "address to listen on, UDP and TCP; repeatable (default \":53\", meaning every local address)")
 	dir := flag.String("zones", "/etc/ferman/zones", "directory of *.zone files")
 	check := flag.Bool("check", false, "parse the zones, report errors, and exit")
+	var allowXfr, notify listFlag
+	flag.Var(&allowXfr, "allow-transfer", "network allowed to fetch zones with AXFR over TCP, as a CIDR; repeatable (default: nobody)")
+	flag.Var(&notify, "notify", "secondary server to send NOTIFY to when a zone changes, ADDR or ADDR:PORT; repeatable")
+	tsig := flag.String("tsig", "", "NAME:BASE64SECRET: sign NOTIFY and require signed AXFR requests (HMAC-SHA256)")
 	rate := flag.Float64("rrl", 20, "UDP responses per second per client network and answer (response rate limiting); 0 turns it off")
 	slip := flag.Int("rrl-slip", 2, "over the limit, send every Nth response truncated (so real clients retry over TCP) and drop the rest; 0 drops all")
 	rescan := flag.Duration("rescan", 5*time.Second, "how often to look for new or removed local addresses when listening on a wildcard address")
@@ -1410,6 +1427,33 @@ func main() {
 		log.Fatal("-rrl and -rrl-slip cannot be negative")
 	}
 	limiter.rate, limiter.slip = *rate, *slip
+	for _, a := range allowXfr {
+		p, err := netip.ParsePrefix(a)
+		if err != nil {
+			ip, e := netip.ParseAddr(a)
+			if e != nil {
+				log.Fatalf("-allow-transfer %s: use a CIDR such as 192.0.2.0/24 or an address", a)
+			}
+			p = netip.PrefixFrom(ip, ip.BitLen())
+		}
+		xfr.allow = append(xfr.allow, p.Masked())
+	}
+	for _, n := range notify {
+		if _, _, err := net.SplitHostPort(n); err != nil {
+			n = net.JoinHostPort(strings.Trim(n, "[]"), "53")
+		}
+		if _, err := netip.ParseAddrPort(n); err != nil {
+			log.Fatalf("-notify %s: use an IP address, optionally with a port", n)
+		}
+		xfr.notify = append(xfr.notify, n)
+	}
+	if *tsig != "" {
+		k, err := parseTSIG(*tsig)
+		if err != nil {
+			log.Fatalf("-tsig: %v", err)
+		}
+		xfr.key = k
+	}
 
 	zs, err := loadDir(*dir)
 	if *check {
@@ -1438,6 +1482,9 @@ func main() {
 	if len(ls.bound) == 0 {
 		log.Fatal("could not listen on any address")
 	}
+	if len(xfr.notify) > 0 {
+		notifyAll(changedZones(nil, zs))
+	}
 	go func() {
 		for range time.Tick(*rescan) {
 			ls.sync(false)
@@ -1460,7 +1507,11 @@ func main() {
 			log.Printf("reload failed, still serving the previous zones:\n%v", err)
 			continue
 		}
+		old := *current.Load()
 		current.Store(&zs)
 		log.Printf("reloaded %d zone(s)", len(zs))
+		if len(xfr.notify) > 0 {
+			notifyAll(changedZones(old, zs))
+		}
 	}
 }

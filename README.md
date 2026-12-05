@@ -1,7 +1,7 @@
 # Ferman DNS
 
 A small authoritative-only DNS server for Linux. One static binary (about
-2 MB), one source file, no dependencies outside the Go standard library.
+2 MB), no dependencies outside the Go standard library.
 It reads standard zone files and answers over UDP and TCP. Idle memory is
 around 8 MB.
 
@@ -20,6 +20,8 @@ for a domain.
 - EDNS0, truncation with TC and TCP fallback, name compression, 0x20 case
   preservation, minimal ANY answers (RFC 8482)
 - REFUSED for anything it is not authoritative for. It never recurses.
+- Zone transfers as a (hidden) primary: AXFR to an allow-list, NOTIFY to
+  secondaries when a serial changes, TSIG (HMAC-SHA256) on both
 - Response rate limiting on UDP (20 answers per second per client network
   and answer, by default), so it can't be used as an amplifier
 - `kill -USR1` logs query counters: by transport, by response code, and
@@ -35,8 +37,8 @@ for a domain.
 ## What it does not do
 
 - DNSSEC signing
-- Zone transfers (AXFR/IXFR) and NOTIFY. Sync zone files between servers
-  with rsync, git or your config management, then reload.
+- IXFR, or being a secondary itself. It is a primary only: secondaries
+  fetch whole zones with AXFR.
 - Dynamic updates
 
 If you need any of those, use NSD or Knot DNS.
@@ -91,6 +93,9 @@ After editing a zone, bump the SOA serial and run:
 
     -zones DIR     directory of *.zone files (default /etc/ferman/zones)
     -listen ADDR   address to listen on, repeatable (default ":53")
+    -allow-transfer CIDR   who may fetch zones with AXFR (repeatable; default nobody)
+    -notify ADDR   secondary to notify when a zone changes (repeatable)
+    -tsig NAME:SECRET   HMAC-SHA256 key for NOTIFY and AXFR
     -rrl N         UDP answers per second per client network and answer (default 20, 0 = off)
     -rrl-slip N    over the limit, send every Nth answer truncated, drop the rest (default 2)
     -rescan DUR    how often to look for new local addresses (default 5s)
@@ -104,6 +109,26 @@ every 5 seconds (`-rescan`): an anycast address added to `lo` later is
 served within seconds, and one that is removed is let go. Addresses given
 explicitly (`-listen 192.0.2.53:53 -listen [2001:db8::53]:53`) are bound
 once, at startup.
+
+## Zone transfers
+
+Ferman can be the hidden primary behind NSD, Knot, BIND or a secondary DNS
+provider:
+
+    ferman -allow-transfer 203.0.113.0/24 -notify 203.0.113.53 \
+           -tsig xfr-key:$(cat /etc/ferman/xfr.secret)
+
+- `-allow-transfer CIDR` (repeatable): who may fetch zones with AXFR, over
+  TCP only. Nobody, unless you say so.
+- `-notify ADDR[:PORT]` (repeatable): sent a NOTIFY at startup and whenever
+  a reload changes a zone's serial, so secondaries fetch it in seconds.
+- `-tsig NAME:BASE64SECRET`: NOTIFY is signed, and an AXFR request without
+  a valid HMAC-SHA256 signature is refused even from an allowed address.
+  Make a secret with `openssl rand -base64 32`. Note that command-line
+  flags are visible to local users in `ps`; on shared hosts, put the
+  service's flags in a root-only drop-in.
+
+Bump the SOA serial on every change, as with any primary.
 
 ## Rate limiting
 
@@ -135,6 +160,9 @@ GitHub Actions run that built it:
 ## Test
 
     dig @127.0.0.1 example.com SOA +norec
+
+`tests/xfr.sh` runs NSD as a real secondary: it fetches the zones from
+Ferman with signed AXFR, gets a signed NOTIFY on reload and fetches again.
 
 `tests/rebind.sh` (as root) checks that addresses added and removed at run
 time are picked up, and the counters.

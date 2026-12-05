@@ -1,4 +1,4 @@
-.TH FERMAN 8 "2026-12-05" "Ferman DNS 0.4.0" "System Administration"
+.TH FERMAN 8 "2026-12-05" "Ferman DNS 0.5.0" "System Administration"
 .SH NAME
 ferman \- small authoritative-only DNS server
 .SH SYNOPSIS
@@ -33,6 +33,18 @@ listens on every address the host has, with one socket per address, and
 picks up addresses added or removed later (see
 .BR \-rescan ).
 Explicit addresses are bound once.
+.TP
+.BI \-allow\-transfer " cidr"
+Network allowed to fetch zones with AXFR, over TCP only. May be given more
+than once. Default: nobody.
+.TP
+.BI \-notify " addr[:port]"
+Secondary server sent a NOTIFY at startup and whenever a reload changes a
+zone's serial. May be given more than once.
+.TP
+.BI \-tsig " name:base64secret"
+HMAC-SHA256 key (RFC 8945). NOTIFY messages are signed with it, and AXFR
+requests must be signed with it.
 .TP
 .BI \-rrl " n"
 Response rate limiting: UDP answers per second for each client network
@@ -85,7 +97,7 @@ service and the error is logged.
 .I /etc/ferman/zones
 Default zone directory.
 .SH LIMITATIONS
-No DNSSEC signing, no zone transfers or NOTIFY, and no dynamic updates.
+No DNSSEC signing, no IXFR, no secondary role, and no dynamic updates.
 .SH EXAMPLES
 Validate zones, then reload a running server:
 .PP

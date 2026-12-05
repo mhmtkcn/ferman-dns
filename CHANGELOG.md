@@ -4,6 +4,12 @@ All notable changes to Ferman DNS are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-05
+
+### Added
+- Zone transfers as a hidden primary: AXFR over TCP to `-allow-transfer` networks, NOTIFY to `-notify` secondaries at startup and when a reload changes a serial, and TSIG (HMAC-SHA256) on both with `-tsig` (#6)
+- `tests/xfr.sh`, which runs NSD as a real secondary against Ferman
+
 ## [0.4.0] - 2026-12-05
 
 ### Added
@@ -37,6 +43,7 @@ First release.
 - `-check` to validate zones, `-version` to print the version
 - Hardened systemd unit, man page, and .deb and .rpm packages
 
+[0.5.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.5.0
 [0.4.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.4.0
 [0.3.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.3.0
 [0.2.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.2.0
