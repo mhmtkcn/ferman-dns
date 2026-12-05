@@ -1011,6 +1011,9 @@ func serveUDP(c *net.UDPConn) {
 			continue
 		}
 		if resp := handle(*current.Load(), buf[:n], true); resp != nil {
+			if resp = limiter.check(addr.Addr(), resp); resp == nil {
+				continue
+			}
 			stats.count(resp, true)
 			c.WriteToUDPAddrPort(resp, addr)
 		}
@@ -1112,6 +1115,9 @@ func (c *counters) report() {
 		}
 	}
 	line += fmt.Sprintf(", truncated %d", c.tc.Load())
+	if limiter.rate > 0 {
+		line += fmt.Sprintf(", rate-limited %d (%d sent truncated)", limiter.limited.Load(), limiter.slipped.Load())
+	}
 	log.Print(line)
 	var zs []string
 	c.zones.Range(func(k, _ any) bool { zs = append(zs, k.(string)); return true })
@@ -1120,6 +1126,138 @@ func (c *counters) report() {
 		v, _ := c.zones.Load(z)
 		log.Printf("zone %s: %d queries", z, v.(*atomic.Uint64).Load())
 	}
+}
+
+// ---------------------------------------------------------------- rate limiting
+
+// rrl is response rate limiting for UDP, in the spirit of BIND and NSD: an
+// authoritative server must not become an amplifier for spoofed queries.
+// Responses are counted per client network (/24 or /56) and per kind of
+// answer: the name and type for answers, the zone for NXDOMAIN (so random
+// subdomains share one budget), and one bucket for errors. Over the limit,
+// every slip-th response goes out empty with TC set, so a real resolver
+// retries over TCP, which cannot be spoofed; the rest are dropped. TCP is
+// never limited.
+type rrl struct {
+	rate             float64 // responses per second per bucket; 0 is off
+	slip             int
+	shards           [64]rrlShard
+	limited, slipped atomic.Uint64
+}
+
+type rrlShard struct {
+	mu sync.Mutex
+	m  map[string]*bucket
+}
+
+type bucket struct {
+	tokens float64
+	last   time.Time
+	over   int
+}
+
+const rrlMaxBuckets = 4096 // per shard
+
+var limiter = &rrl{}
+
+func (l *rrl) check(client netip.Addr, resp []byte) []byte {
+	if l.rate <= 0 || len(resp) < 12 {
+		return resp
+	}
+	key, ok := rrlKey(client, resp)
+	if !ok {
+		return resp
+	}
+	h := uint32(2166136261)
+	for i := 0; i < len(key); i++ {
+		h = (h ^ uint32(key[i])) * 16777619
+	}
+	sh := &l.shards[h%uint32(len(l.shards))]
+	now := time.Now()
+	sh.mu.Lock()
+	if sh.m == nil || len(sh.m) >= rrlMaxBuckets {
+		sh.m = make(map[string]*bucket, 64) // crude, bounded: start over
+	}
+	b := sh.m[key]
+	if b == nil {
+		b = &bucket{tokens: l.rate, last: now}
+		sh.m[key] = b
+	}
+	b.tokens = min(l.rate, b.tokens+now.Sub(b.last).Seconds()*l.rate)
+	b.last = now
+	allow := b.tokens >= 1
+	if allow {
+		b.tokens--
+	} else {
+		b.over++
+	}
+	over := b.over
+	sh.mu.Unlock()
+	if allow {
+		return resp
+	}
+	l.limited.Add(1)
+	if l.slip > 0 && over%l.slip == 0 {
+		l.slipped.Add(1)
+		return truncatedOnly(resp)
+	}
+	return nil
+}
+
+// rrlKey describes who asked and what kind of answer they got.
+func rrlKey(client netip.Addr, resp []byte) (string, bool) {
+	var cnet netip.Prefix
+	if client = client.Unmap(); client.Is4() {
+		cnet, _ = client.Prefix(24)
+	} else {
+		cnet, _ = client.Prefix(56)
+	}
+	if binary.BigEndian.Uint16(resp[4:]) != 1 {
+		return "", false
+	}
+	off, name := 12, make([]byte, 0, 64)
+	for off < len(resp) && resp[off] != 0 {
+		l := int(resp[off])
+		if l&0xC0 != 0 || off+1+l > len(resp) {
+			return "", false
+		}
+		name = append(append(name, bytes.ToLower(resp[off+1:off+1+l])...), '.')
+		off += 1 + l
+	}
+	if off+5 > len(resp) {
+		return "", false
+	}
+	qtype := resp[off+1 : off+3]
+	switch rc := resp[3] & 0xF; {
+	case rc == rcNXDomain:
+		apex := "?"
+		if z := findZone(*current.Load(), string(name)); z != nil {
+			apex = z.apex
+		}
+		return cnet.String() + "|nx|" + apex, true
+	case rc != rcNoError:
+		return cnet.String() + "|err", true
+	}
+	return cnet.String() + "|" + string(name) + "|" + string(qtype), true
+}
+
+// truncatedOnly keeps the header and question of a response, sets TC and
+// drops every record: the client learns nothing but "ask over TCP".
+func truncatedOnly(resp []byte) []byte {
+	off := 12
+	for off < len(resp) && resp[off] != 0 {
+		off += 1 + int(resp[off])
+	}
+	off += 5
+	if off > len(resp) {
+		return nil
+	}
+	out := append([]byte(nil), resp[:off]...)
+	out[2] |= 0x02
+	for i := 6; i < 12; i++ {
+		out[i] = 0
+	}
+	return out
 }
 
 // ---------------------------------------------------------------- listeners
@@ -1252,6 +1390,8 @@ func main() {
 	flag.Var(&listen, "listen", "address to listen on, UDP and TCP; repeatable (default \":53\", meaning every local address)")
 	dir := flag.String("zones", "/etc/ferman/zones", "directory of *.zone files")
 	check := flag.Bool("check", false, "parse the zones, report errors, and exit")
+	rate := flag.Float64("rrl", 20, "UDP responses per second per client network and answer (response rate limiting); 0 turns it off")
+	slip := flag.Int("rrl-slip", 2, "over the limit, send every Nth response truncated (so real clients retry over TCP) and drop the rest; 0 drops all")
 	rescan := flag.Duration("rescan", 5*time.Second, "how often to look for new or removed local addresses when listening on a wildcard address")
 	host, _ := os.Hostname()
 	nsid := flag.String("nsid", host, "name this server gives in NSID and CH TXT id.server answers (default: the host name; \"\" turns it off)")
@@ -1266,6 +1406,10 @@ func main() {
 		log.Fatalf("-nsid is longer than %d bytes", nsidLimit)
 	}
 	serverID = []byte(*nsid)
+	if *rate < 0 || *slip < 0 {
+		log.Fatal("-rrl and -rrl-slip cannot be negative")
+	}
+	limiter.rate, limiter.slip = *rate, *slip
 
 	zs, err := loadDir(*dir)
 	if *check {

@@ -20,6 +20,8 @@ for a domain.
 - EDNS0, truncation with TC and TCP fallback, name compression, 0x20 case
   preservation, minimal ANY answers (RFC 8482)
 - REFUSED for anything it is not authoritative for. It never recurses.
+- Response rate limiting on UDP (20 answers per second per client network
+  and answer, by default), so it can't be used as an amplifier
 - `kill -USR1` logs query counters: by transport, by response code, and
   per zone
 - `SIGHUP` reloads the zones atomically. If a zone fails to parse, the old
@@ -36,8 +38,6 @@ for a domain.
 - Zone transfers (AXFR/IXFR) and NOTIFY. Sync zone files between servers
   with rsync, git or your config management, then reload.
 - Dynamic updates
-- Response rate limiting. Put nftables rate limits in front of it if it
-  faces the open internet.
 
 If you need any of those, use NSD or Knot DNS.
 
@@ -91,6 +91,8 @@ After editing a zone, bump the SOA serial and run:
 
     -zones DIR     directory of *.zone files (default /etc/ferman/zones)
     -listen ADDR   address to listen on, repeatable (default ":53")
+    -rrl N         UDP answers per second per client network and answer (default 20, 0 = off)
+    -rrl-slip N    over the limit, send every Nth answer truncated, drop the rest (default 2)
     -rescan DUR    how often to look for new local addresses (default 5s)
     -nsid NAME     name given in NSID and CH TXT id.server (default: host name; "" turns it off)
     -check         parse the zones, report errors, exit
@@ -102,6 +104,16 @@ every 5 seconds (`-rescan`): an anycast address added to `lo` later is
 served within seconds, and one that is removed is let go. Addresses given
 explicitly (`-listen 192.0.2.53:53 -listen [2001:db8::53]:53`) are bound
 once, at startup.
+
+## Rate limiting
+
+A spoofed 60-byte query can buy a 500-byte answer aimed at someone else.
+Ferman limits UDP answers to 20 per second (`-rrl`) for each client network
+(/24 or /56) and each answer: the same name and type, the same zone's
+NXDOMAINs (so a random-subdomain flood shares one budget), or errors. Over
+the limit, every second answer (`-rrl-slip`) goes back empty with the TC
+bit set, so a real resolver retries over TCP, which can't be spoofed; the
+rest are dropped. TCP is never limited. `-rrl 0` turns it off.
 
 ## Which node answered?
 

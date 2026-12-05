@@ -1,4 +1,4 @@
-.TH FERMAN 8 "2026-12-05" "Ferman DNS 0.3.0" "System Administration"
+.TH FERMAN 8 "2026-12-05" "Ferman DNS 0.4.0" "System Administration"
 .SH NAME
 ferman \- small authoritative-only DNS server
 .SH SYNOPSIS
@@ -33,6 +33,18 @@ listens on every address the host has, with one socket per address, and
 picks up addresses added or removed later (see
 .BR \-rescan ).
 Explicit addresses are bound once.
+.TP
+.BI \-rrl " n"
+Response rate limiting: UDP answers per second for each client network
+(/24 for IPv4, /56 for IPv6) and each kind of answer (the same name and
+type, NXDOMAIN in the same zone, or an error). Default: 20. 0 turns it off.
+TCP is never limited.
+.TP
+.BI \-rrl\-slip " n"
+Over the limit, send every
+.IR n th
+answer back empty with the TC bit set, so genuine clients retry over TCP,
+and drop the rest. Default: 2. 0 drops them all.
 .TP
 .BI \-rescan " duration"
 How often to look for new or removed local addresses. Default: 5s.
@@ -73,8 +85,7 @@ service and the error is logged.
 .I /etc/ferman/zones
 Default zone directory.
 .SH LIMITATIONS
-No DNSSEC signing, no zone transfers or NOTIFY, no dynamic updates and no
-response rate limiting.
+No DNSSEC signing, no zone transfers or NOTIFY, and no dynamic updates.
 .SH EXAMPLES
 Validate zones, then reload a running server:
 .PP
