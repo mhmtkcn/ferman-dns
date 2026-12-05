@@ -1406,7 +1406,7 @@ func main() {
 	var allowXfr, notify listFlag
 	flag.Var(&allowXfr, "allow-transfer", "network allowed to fetch zones with AXFR over TCP, as a CIDR; repeatable (default: nobody)")
 	flag.Var(&notify, "notify", "secondary server to send NOTIFY to when a zone changes, ADDR or ADDR:PORT; repeatable")
-	tsig := flag.String("tsig", "", "NAME:BASE64SECRET: sign NOTIFY and require signed AXFR requests (HMAC-SHA256)")
+	tsig := flag.String("tsig", "", "[ALGORITHM:]NAME:BASE64SECRET: sign NOTIFY and require signed AXFR requests; hmac-sha256 (default) or hmac-sha512")
 	rate := flag.Float64("rrl", 20, "UDP responses per second per client network and answer (response rate limiting); 0 turns it off")
 	slip := flag.Int("rrl-slip", 2, "over the limit, send every Nth response truncated (so real clients retry over TCP) and drop the rest; 0 drops all")
 	rescan := flag.Duration("rescan", 5*time.Second, "how often to look for new or removed local addresses when listening on a wildcard address")

@@ -15,7 +15,8 @@ def wait(f, t):
 def soa(port, ip='127.0.0.2'):
     r = dns.query.udp(dns.message.make_query('example.com', 'SOA'), ip, port=port, timeout=1)
     return r.answer[0][0].serial if r.answer else None
-ring = dns.tsigkeyring.from_text({'xfr-key.': ('hmac-sha256', KEY)})
+ALG = os.environ.get('ALG', 'hmac-sha256')
+ring = dns.tsigkeyring.from_text({'xfr-key.': (ALG, KEY)})
 
 # signed AXFR with dnspython: the full zone, SOA first and last
 z = dns.zone.from_xfr(dns.query.xfr('127.0.0.1', 'example.com', port=5360, keyring=ring, keyname='xfr-key.'))
@@ -42,8 +43,11 @@ def xfr_rcode(port, keyring=None, keyname=None):
     s.close()
     return dns.message.from_wire(b).rcode()
 ok('unsigned AXFR refused when a key is set (NOTAUTH)', xfr_rcode(5360) == dns.rcode.NOTAUTH)
-bad = dns.tsigkeyring.from_text({'xfr-key.': ('hmac-sha256', base64.b64encode(os.urandom(32)).decode())})
+bad = dns.tsigkeyring.from_text({'xfr-key.': (ALG, base64.b64encode(os.urandom(32)).decode())})
 ok('AXFR signed with the wrong secret refused', xfr_rcode(5360, keyring=bad, keyname='xfr-key.') == dns.rcode.NOTAUTH)
+other = 'hmac-sha256' if ALG == 'hmac-sha512' else 'hmac-sha512'
+downgrade = dns.tsigkeyring.from_text({'xfr-key.': (other, KEY)})
+ok('right secret, other algorithm (%s) refused' % other, xfr_rcode(5360, keyring=downgrade, keyname='xfr-key.') == dns.rcode.NOTAUTH)
 ok('client outside -allow-transfer refused', xfr_rcode(5362) == dns.rcode.REFUSED)
 r = dns.query.udp(dns.message.make_query('example.com', 'AXFR'), '127.0.0.1', port=5360, timeout=2)
 ok('AXFR over UDP refused', r.rcode() == dns.rcode.REFUSED)

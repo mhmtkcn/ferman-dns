@@ -21,7 +21,8 @@ for a domain.
   preservation, minimal ANY answers (RFC 8482)
 - REFUSED for anything it is not authoritative for. It never recurses.
 - Zone transfers as a (hidden) primary: AXFR to an allow-list, NOTIFY to
-  secondaries when a serial changes, TSIG (HMAC-SHA256) on both
+  secondaries when a serial changes, TSIG (HMAC-SHA256 or HMAC-SHA512) on
+  both
 - Response rate limiting on UDP (20 answers per second per client network
   and answer, by default), so it can't be used as an amplifier
 - `kill -USR1` logs query counters: by transport, by response code, and
@@ -47,7 +48,7 @@ If you need any of those, use NSD or Knot DNS.
 
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ferman .
 
-Cross-compile for ARM servers with `GOARCH=arm64`.
+Needs Go 1.25 or newer. Cross-compile for ARM servers with `GOARCH=arm64`.
 
 ## Install
 
@@ -95,7 +96,7 @@ After editing a zone, bump the SOA serial and run:
     -listen ADDR   address to listen on, repeatable (default ":53")
     -allow-transfer CIDR   who may fetch zones with AXFR (repeatable; default nobody)
     -notify ADDR   secondary to notify when a zone changes (repeatable)
-    -tsig NAME:SECRET   HMAC-SHA256 key for NOTIFY and AXFR
+    -tsig [ALG:]NAME:SECRET  TSIG key for NOTIFY and AXFR (hmac-sha256, or hmac-sha512)
     -rrl N         UDP answers per second per client network and answer (default 20, 0 = off)
     -rrl-slip N    over the limit, send every Nth answer truncated, drop the rest (default 2)
     -rescan DUR    how often to look for new local addresses (default 5s)
@@ -122,13 +123,32 @@ provider:
   TCP only. Nobody, unless you say so.
 - `-notify ADDR[:PORT]` (repeatable): sent a NOTIFY at startup and whenever
   a reload changes a zone's serial, so secondaries fetch it in seconds.
-- `-tsig NAME:BASE64SECRET`: NOTIFY is signed, and an AXFR request without
-  a valid HMAC-SHA256 signature is refused even from an allowed address.
-  Make a secret with `openssl rand -base64 32`. Note that command-line
+- `-tsig [ALGORITHM:]NAME:BASE64SECRET`: NOTIFY is signed, and an AXFR
+  request without a valid signature is refused even from an allowed
+  address. The algorithm is `hmac-sha256` (the default) or `hmac-sha512`,
+  and a request signed with the other one is refused too. Make a secret
+  with `openssl rand -base64 32` (64 for SHA-512). Note that command-line
   flags are visible to local users in `ps`; on shared hosts, put the
   service's flags in a root-only drop-in.
 
 Bump the SOA serial on every change, as with any primary.
+
+## Post-quantum
+
+What a quantum computer would break here is public-key cryptography, and
+Ferman uses none on the wire today:
+
+- **TSIG** is HMAC with a shared secret. Grover's algorithm at most halves
+  its strength, so a 256-bit secret keeps 128 bits, the post-quantum
+  target. `hmac-sha512` with a 512-bit secret is there for policies that
+  want more margin.
+- **Answers** are public data sent in the clear, as with every
+  authoritative server; there is nothing to decrypt later.
+- **DNSSEC** is where it will matter: its signatures are RSA and elliptic
+  curve, which a quantum computer could forge. Post-quantum DNSSEC
+  algorithms are still IETF drafts with no assigned numbers, and resolvers
+  can't validate them yet. Ferman's signing is being built with the
+  algorithm as a plug-in, so one can be added when the standard exists.
 
 ## Rate limiting
 
@@ -163,6 +183,7 @@ GitHub Actions run that built it:
 
 `tests/xfr.sh` runs NSD as a real secondary: it fetches the zones from
 Ferman with signed AXFR, gets a signed NOTIFY on reload and fetches again.
+`ALG=hmac-sha512 sh tests/xfr.sh` runs it with the other algorithm.
 
 `tests/rebind.sh` (as root) checks that addresses added and removed at run
 time are picked up, and the counters.

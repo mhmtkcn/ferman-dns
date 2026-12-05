@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"log"
 	"net"
 	"net/netip"
@@ -21,8 +23,8 @@ import (
 // Ferman can be a hidden primary: secondaries on the allow-list may fetch a
 // whole zone with AXFR over TCP (RFC 5936), and every zone whose serial
 // changes is announced to the -notify targets with NOTIFY (RFC 1996). With
-// -tsig, both are signed with HMAC-SHA256 (RFC 8945), and transfers without
-// a valid signature are refused.
+// -tsig, both are signed with HMAC-SHA256 or HMAC-SHA512 (RFC 8945), and
+// transfers without a valid signature are refused.
 
 const (
 	typeTSIG     = 250
@@ -33,18 +35,37 @@ const (
 	xfrMsgTarget = 16000 // bytes per AXFR message before starting the next
 )
 
-var hmacSHA256 = wireName("hmac-sha256.")
+// TSIG algorithms. HMAC needs only a hash that resists preimages, so it is
+// not weakened by quantum computers beyond Grover's square root: a 256-bit
+// key keeps 128 bits of security, which is the post-quantum target.
+// hmac-sha512 is there for policies that ask for a bigger margin.
+var tsigAlgs = map[string]func() hash.Hash{
+	"hmac-sha256": sha256.New,
+	"hmac-sha512": sha512.New,
+}
 
 type tsigKey struct {
 	name   string // lowercase, fully qualified
 	secret []byte
+	alg    []byte // wire-format algorithm name
+	algTxt string
+	hash   func() hash.Hash
 }
 
-// parseTSIG reads NAME:BASE64SECRET.
+// parseTSIG reads [ALGORITHM:]NAME:BASE64SECRET. The algorithm defaults to
+// hmac-sha256.
 func parseTSIG(s string) (*tsigKey, error) {
+	algTxt := "hmac-sha256"
+	if a, rest, ok := strings.Cut(s, ":"); ok && strings.HasPrefix(strings.ToLower(a), "hmac-") {
+		algTxt, s = strings.ToLower(a), rest
+	}
+	h, ok := tsigAlgs[algTxt]
+	if !ok {
+		return nil, fmt.Errorf("unknown algorithm %s (use hmac-sha256 or hmac-sha512)", algTxt)
+	}
 	name, sec, ok := strings.Cut(s, ":")
 	if !ok || name == "" {
-		return nil, errors.New("use NAME:BASE64SECRET")
+		return nil, errors.New("use [ALGORITHM:]NAME:BASE64SECRET")
 	}
 	b, err := base64.StdEncoding.DecodeString(sec)
 	if err != nil || len(b) < 16 {
@@ -54,7 +75,10 @@ func parseTSIG(s string) (*tsigKey, error) {
 	if !strings.HasSuffix(name, ".") {
 		name += "."
 	}
-	return &tsigKey{name: name, secret: b}, nil
+	if len(b) < h().Size()/2 {
+		return nil, fmt.Errorf("the secret is too short for %s: give at least %d bytes", algTxt, h().Size()/2)
+	}
+	return &tsigKey{name: name, secret: b, alg: wireName(algTxt + "."), algTxt: algTxt, hash: h}, nil
 }
 
 type xfrConfig struct {
@@ -185,11 +209,11 @@ func findTSIG(msg []byte) (*tsigRR, bool) {
 }
 
 // tsigVars are the TSIG fields covered by the MAC (RFC 8945 4.3.3).
-func tsigVars(keyName string, timeSigned uint64, fudge, errCode uint16, other []byte) []byte {
+func tsigVars(keyName string, alg []byte, timeSigned uint64, fudge, errCode uint16, other []byte) []byte {
 	b := wireName(keyName)
 	b = binary.BigEndian.AppendUint16(b, classANY)
 	b = binary.BigEndian.AppendUint32(b, 0)
-	b = append(b, hmacSHA256...)
+	b = append(b, alg...)
 	b = append(b, byte(timeSigned>>40), byte(timeSigned>>32))
 	b = binary.BigEndian.AppendUint32(b, uint32(timeSigned))
 	b = binary.BigEndian.AppendUint16(b, fudge)
@@ -199,7 +223,7 @@ func tsigVars(keyName string, timeSigned uint64, fudge, errCode uint16, other []
 }
 
 func (k *tsigKey) mac(parts ...[]byte) []byte {
-	h := hmac.New(sha256.New, k.secret)
+	h := hmac.New(k.hash, k.secret)
 	for _, p := range parts {
 		h.Write(p)
 	}
@@ -215,11 +239,11 @@ func (k *tsigKey) verify(msg []byte, now time.Time) ([]byte, error) {
 		return nil, errors.New("not signed")
 	case t.keyName != k.name:
 		return nil, fmt.Errorf("unknown key %s", t.keyName)
-	case !bytes.Equal(t.alg, hmacSHA256):
-		return nil, errors.New("algorithm is not hmac-sha256")
+	case !bytes.EqualFold(t.alg, k.alg):
+		return nil, fmt.Errorf("algorithm is not %s", k.algTxt)
 	}
-	want := k.mac(t.withoutCount, tsigVars(t.keyName, t.timeSigned, t.fudge, t.err, t.other))
-	if len(t.mac) < 16 || !hmac.Equal(t.mac, want[:len(t.mac)]) {
+	want := k.mac(t.withoutCount, tsigVars(t.keyName, k.alg, t.timeSigned, t.fudge, t.err, t.other))
+	if len(t.mac) < max(16, len(want)/2) || !hmac.Equal(t.mac, want[:len(t.mac)]) {
 		return nil, errors.New("bad signature")
 	}
 	if d := now.Unix() - int64(t.timeSigned); d > int64(t.fudge) || -d > int64(t.fudge) {
@@ -244,10 +268,10 @@ func (k *tsigKey) sign(msg, prior []byte, timersOnly bool, now time.Time) ([]byt
 		binary.BigEndian.PutUint16(t[6:], tsigFudge)
 		data = append(data, t)
 	} else {
-		data = append(data, tsigVars(k.name, ts, tsigFudge, 0, nil))
+		data = append(data, tsigVars(k.name, k.alg, ts, tsigFudge, 0, nil))
 	}
 	mac := k.mac(data...)
-	rd := append([]byte(nil), hmacSHA256...)
+	rd := append([]byte(nil), k.alg...)
 	rd = append(rd, byte(ts>>40), byte(ts>>32))
 	rd = binary.BigEndian.AppendUint32(rd, uint32(ts))
 	rd = binary.BigEndian.AppendUint16(rd, tsigFudge)

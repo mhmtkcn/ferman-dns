@@ -42,9 +42,10 @@ than once. Default: nobody.
 Secondary server sent a NOTIFY at startup and whenever a reload changes a
 zone's serial. May be given more than once.
 .TP
-.BI \-tsig " name:base64secret"
-HMAC-SHA256 key (RFC 8945). NOTIFY messages are signed with it, and AXFR
-requests must be signed with it.
+.BI \-tsig " [algorithm:]name:base64secret"
+TSIG key (RFC 8945). The algorithm is hmac-sha256 (the default) or
+hmac-sha512. NOTIFY messages are signed with it, and AXFR requests must be
+signed with it, with the same algorithm.
 .TP
 .BI \-rrl " n"
 Response rate limiting: UDP answers per second for each client network
