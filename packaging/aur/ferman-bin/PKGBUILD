@@ -1,0 +1,26 @@
+# Maintainer: Mehmet Akcin <mhmtkcn at users dot noreply dot github dot com>
+pkgname=ferman-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Small authoritative-only DNS server"
+arch=('x86_64' 'aarch64')
+url="https://github.com/mhmtkcn/ferman-dns"
+license=('BSD-3-Clause')
+provides=('ferman')
+conflicts=('ferman')
+source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/ferman_${pkgver}_linux_amd64.tar.gz")
+source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/ferman_${pkgver}_linux_arm64.tar.gz")
+sha256sums_x86_64=('173d999d68f6552ba2cf6825c4eec265af05cde28cf423fa78ab28a6b9fe36fe')
+sha256sums_aarch64=('8be1c27e820b2804e9513adab320c8ace23d6dad6a5340a4ecdf44bf9d1e8da1')
+
+package() {
+  install -Dm755 ferman "$pkgdir/usr/bin/ferman"
+  install -Dm644 man/ferman.8 "$pkgdir/usr/share/man/man8/ferman.8"
+  sed 's|/usr/local/bin/|/usr/bin/|g' ferman.service > ferman.service.packaged
+  install -Dm644 ferman.service.packaged "$pkgdir/usr/lib/systemd/system/ferman.service"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 CHANGELOG.md "$pkgdir/usr/share/doc/$pkgname/CHANGELOG.md"
+  install -Dm644 zones/example.com.zone "$pkgdir/usr/share/doc/$pkgname/examples/example.com.zone"
+  install -dm755 "$pkgdir/etc/ferman/zones"
+}
