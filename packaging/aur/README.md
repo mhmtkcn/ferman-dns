@@ -7,7 +7,7 @@ To publish it, from an AUR account with an SSH key:
 
     git clone ssh://aur@aur.archlinux.org/ferman-bin.git
     cp packaging/aur/ferman-bin/PKGBUILD packaging/aur/ferman-bin/.SRCINFO ferman-bin/
-    cd ferman-bin && git add PKGBUILD .SRCINFO && git commit -m "ferman-bin 0.1.0" && git push
+    cd ferman-bin && git add PKGBUILD .SRCINFO && git commit -m "ferman-bin 0.5.0" && git push
 
 For a new release, update `pkgver` and both `sha256sums` lines from the
 release's `SHA256SUMS`, regenerate `.SRCINFO` with
