@@ -73,6 +73,7 @@ type rr struct {
 	ttl    uint32
 	data   []byte
 	target string // name inside the rdata (NS, CNAME, PTR, MX, SRV), if any
+	class  uint16 // 0 means IN
 }
 
 type zone struct {
@@ -652,6 +653,29 @@ func addrs(zs zoneSet, out []rr, name string) []rr {
 
 var hinfo8482 = []byte("\x07RFC8482\x00")
 
+// serverID names this server in NSID (RFC 5001) and in answers to
+// "id.server" and "hostname.bind" in class CHAOS (RFC 4892), so that on an
+// anycast address you can tell which node answered. Empty turns both off.
+var serverID []byte
+
+const (
+	classCH   = 3
+	optNSID   = 3
+	nsidLimit = 255
+)
+
+// chaosID answers CH TXT id.server. and hostname.bind.
+func chaosID(qname string, qtype uint16) (result, bool) {
+	if len(serverID) == 0 || (qname != "id.server." && qname != "hostname.bind.") {
+		return result{}, false
+	}
+	res := result{aa: true}
+	if qtype == typeTXT || qtype == typeANY {
+		res.answer = []rr{{name: qname, typ: typeTXT, class: classCH, data: append([]byte{byte(len(serverID))}, serverID...)}}
+	}
+	return res, true
+}
+
 // resolve answers one question. ok is false when we are not authoritative
 // for the name at all (REFUSED).
 func resolve(zs zoneSet, qname string, qtype uint16) (res result, ok bool) {
@@ -746,7 +770,11 @@ func (p *packer) name(n string) {
 func (p *packer) rr(r rr) {
 	p.name(r.name)
 	p.buf = binary.BigEndian.AppendUint16(p.buf, r.typ)
-	p.buf = binary.BigEndian.AppendUint16(p.buf, 1) // IN
+	class := r.class
+	if class == 0 {
+		class = 1 // IN
+	}
+	p.buf = binary.BigEndian.AppendUint16(p.buf, class)
 	p.buf = binary.BigEndian.AppendUint32(p.buf, r.ttl)
 	p.buf = binary.BigEndian.AppendUint16(p.buf, uint16(len(r.data)))
 	p.buf = append(p.buf, r.data...)
@@ -855,7 +883,7 @@ func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
 	qend := off + 4
 
 	// EDNS0: find an OPT record in the additional section.
-	edns, limit, rcode := false, 512, rcNoError
+	edns, limit, rcode, wantNSID := false, 512, rcNoError, false
 	nAnNs := int(binary.BigEndian.Uint16(req[6:])) + int(binary.BigEndian.Uint16(req[8:]))
 	nAr := int(binary.BigEndian.Uint16(req[10:]))
 	off = qend
@@ -873,6 +901,19 @@ func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
 			if ttl>>16&0xFF != 0 {
 				rcode = rcBadVers
 			}
+			// Options: an empty NSID option asks who we are.
+			if req[off] == 0 {
+				for o := req[off+11 : end]; len(o) >= 4; {
+					code, ln := binary.BigEndian.Uint16(o), int(binary.BigEndian.Uint16(o[2:]))
+					if len(o) < 4+ln {
+						return errReply(req, rcFormErr)
+					}
+					if code == optNSID {
+						wantNSID = true
+					}
+					o = o[4+ln:]
+				}
+			}
 		}
 		off = end
 	}
@@ -884,6 +925,11 @@ func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
 	switch {
 	case rcode != rcNoError:
 		res.rcode = rcode
+	case qclass == classCH:
+		var ok bool
+		if res, ok = chaosID(qname, qtype); !ok {
+			res = result{rcode: rcRefused}
+		}
 	case qclass != 1 || qtype == typeAXFR || qtype == typeIXFR || qtype == typeOPT:
 		res.rcode = rcRefused
 	default:
@@ -910,7 +956,15 @@ func handle(zs zoneSet, req []byte, udp bool) (resp []byte) {
 		nar := len(ar)
 		if edns {
 			p.buf = append(p.buf, 0, 0, typeOPT, maxUDPPayload>>8, maxUDPPayload&0xFF,
-				byte(res.rcode>>4), 0, 0, 0, 0, 0)
+				byte(res.rcode>>4), 0, 0, 0)
+			if wantNSID && len(serverID) > 0 {
+				p.buf = binary.BigEndian.AppendUint16(p.buf, uint16(4+len(serverID)))
+				p.buf = binary.BigEndian.AppendUint16(p.buf, optNSID)
+				p.buf = binary.BigEndian.AppendUint16(p.buf, uint16(len(serverID)))
+				p.buf = append(p.buf, serverID...)
+			} else {
+				p.buf = append(p.buf, 0, 0)
+			}
 			nar++
 		}
 		f := 0x8000 | flags&0x0100 | uint16(res.rcode&0xF)
@@ -1052,6 +1106,8 @@ func main() {
 	flag.Var(&listen, "listen", "address to listen on, UDP and TCP; repeatable (default \":53\", meaning every local address)")
 	dir := flag.String("zones", "/etc/ferman/zones", "directory of *.zone files")
 	check := flag.Bool("check", false, "parse the zones, report errors, and exit")
+	host, _ := os.Hostname()
+	nsid := flag.String("nsid", host, "name this server gives in NSID and CH TXT id.server answers (default: the host name; \"\" turns it off)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -1059,6 +1115,10 @@ func main() {
 		return
 	}
 	log.SetFlags(0)
+	if len(*nsid) > nsidLimit {
+		log.Fatalf("-nsid is longer than %d bytes", nsidLimit)
+	}
+	serverID = []byte(*nsid)
 
 	zs, err := loadDir(*dir)
 	if *check {
