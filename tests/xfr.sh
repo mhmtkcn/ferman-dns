@@ -8,7 +8,7 @@ ALG=${ALG:-hmac-sha256}
 cd "$(dirname "$0")/.."
 T=$(mktemp -d)
 KEY=$(python3 -c 'import base64,os;print(base64.b64encode(os.urandom(64)).decode())')
-trap 'kill $F $N $F2 2>/dev/null; cp "$T"/*.log /tmp/claude-0/s/464557630661/scratchpad/ 2>/dev/null; rm -rf "$T"' EXIT
+trap 'kill $F $N $F2 2>/dev/null; rm -rf "$T"' EXIT
 mkdir "$T/zones" "$T/nsd"
 cp tests/zones/example.com.zone "$T/zones/"
 # a zone big enough to need several AXFR messages, each signed
