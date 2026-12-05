@@ -20,6 +20,8 @@ for a domain.
 - EDNS0, truncation with TC and TCP fallback, name compression, 0x20 case
   preservation, minimal ANY answers (RFC 8482)
 - REFUSED for anything it is not authoritative for. It never recurses.
+- `kill -USR1` logs query counters: by transport, by response code, and
+  per zone
 - `SIGHUP` reloads the zones atomically. If a zone fails to parse, the old
   zones keep serving.
 - Binds each local address separately, so replies always leave from the
@@ -89,13 +91,17 @@ After editing a zone, bump the SOA serial and run:
 
     -zones DIR     directory of *.zone files (default /etc/ferman/zones)
     -listen ADDR   address to listen on, repeatable (default ":53")
+    -rescan DUR    how often to look for new local addresses (default 5s)
     -nsid NAME     name given in NSID and CH TXT id.server (default: host name; "" turns it off)
     -check         parse the zones, report errors, exit
     -version       print the version and exit
 
-`-listen :53` listens on every address the host has at startup. If you add
-an address later, restart the service. To pin it, pass addresses
-explicitly: `-listen 192.0.2.53:53 -listen [2001:db8::53]:53`.
+`-listen :53` listens on every address the host has, one socket per
+address so replies leave from the address that was asked. It looks again
+every 5 seconds (`-rescan`): an anycast address added to `lo` later is
+served within seconds, and one that is removed is let go. Addresses given
+explicitly (`-listen 192.0.2.53:53 -listen [2001:db8::53]:53`) are bound
+once, at startup.
 
 ## Which node answered?
 
@@ -117,6 +123,9 @@ GitHub Actions run that built it:
 ## Test
 
     dig @127.0.0.1 example.com SOA +norec
+
+`tests/rebind.sh` (as root) checks that addresses added and removed at run
+time are picked up, and the counters.
 
 `tests/run.sh` builds Ferman, serves the zone in `tests/zones` on
 127.0.0.1:5354 and runs `tests/smoke.py`, the functional and fuzz suite

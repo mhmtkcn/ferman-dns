@@ -4,6 +4,12 @@ All notable changes to Ferman DNS are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-05
+
+### Added
+- Addresses added to the host after startup are served within seconds, and removed ones are released, when listening on a wildcard address; `-rescan` sets how often to look (#2)
+- `kill -USR1` logs query counters by transport, response code and zone (#4)
+
 ## [0.2.0] - 2026-12-05
 
 ### Added
@@ -25,5 +31,6 @@ First release.
 - `-check` to validate zones, `-version` to print the version
 - Hardened systemd unit, man page, and .deb and .rpm packages
 
+[0.3.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.3.0
 [0.2.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.2.0
 [0.1.0]: https://github.com/mhmtkcn/ferman-dns/releases/tag/v0.1.0

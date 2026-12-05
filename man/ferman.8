@@ -1,4 +1,4 @@
-.TH FERMAN 8 "2026-12-05" "Ferman DNS 0.2.0" "System Administration"
+.TH FERMAN 8 "2026-12-05" "Ferman DNS 0.3.0" "System Administration"
 .SH NAME
 ferman \- small authoritative-only DNS server
 .SH SYNOPSIS
@@ -29,7 +29,13 @@ Directory of zone files. Default:
 Address and port to listen on, for UDP and TCP. May be given more than
 once. The default,
 .BR :53 ,
-listens on every address the host has at startup.
+listens on every address the host has, with one socket per address, and
+picks up addresses added or removed later (see
+.BR \-rescan ).
+Explicit addresses are bound once.
+.TP
+.BI \-rescan " duration"
+How often to look for new or removed local addresses. Default: 5s.
 .TP
 .BI \-nsid " name"
 Name this server gives when a client sends an EDNS NSID option (RFC 5001)
@@ -55,6 +61,9 @@ CAA, plus any other type in RFC 3597 generic form
 \fB1h\fR and \fB1w\fR are understood. Each zone needs one SOA record and
 at least one NS record at its apex.
 .SH SIGNALS
+.TP
+.B SIGUSR1
+Log query counters: by transport, by response code, and per zone.
 .TP
 .B SIGHUP
 Reload all zones. If any zone fails to parse, the previous zones stay in
