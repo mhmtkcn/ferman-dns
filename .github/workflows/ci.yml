@@ -25,6 +25,8 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install test dependency
-        run: python -m pip install "dnspython==2.7.0"
+        run: python -m pip install "dnspython[dnssec]==2.7.0"
+      - name: Test rollover checks with ephemeral keys
+        run: python -m unittest discover -s tests -p test_rollover.py -v
       - name: Run local integration tests
         run: sh tests/run.sh

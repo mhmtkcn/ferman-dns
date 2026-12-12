@@ -206,6 +206,54 @@ other signers that write standard zone files (Knot, OpenDNSSEC) should work
 the same way. Re-sign before the signatures expire; Ferman doesn't
 watch their dates.
 
+### Automated rollover checks
+
+The optional `tools/rollover.py` runs outside the daemon. Use a separate
+Python 3.12 environment with `python -m pip install 'dnspython[dnssec]==2.7.0'`.
+It needs public zone data only. Obtain a fresh, authenticated parent DS RRset
+from your delegation workflow, in master file format with TTL and an absolute
+owner name. Do not substitute the child's CDS or a locally generated DS.
+
+Run this check hourly from monitoring. Alert on any nonzero exit. The default
+72-hour signature window is a local warning threshold, configurable with
+`--min-hours`.
+
+    python tools/rollover.py example.com. live.zone --parent-ds parent.ds
+
+Before publishing a signed update, add the proposed file:
+
+    python tools/rollover.py example.com. live.zone --parent-ds parent.ds --candidate next.zone
+
+1. Prepublish a new zone signing key (ZSK) while the existing key still signs.
+   Require an advancing SOA serial. A successful check prints JSON with key
+   tags and remaining signature coverage in seconds.
+2. Confirm publication on every authoritative server. Measure elapsed seconds
+   from the last confirmation. For a switch to the staged key, append
+   `--stable-for SECONDS --prior-ttl SECONDS` using the DNSKEY TTL from before
+   publication. Wait at least the larger of that TTL and the current DNSKEY
+   TTL, plus your operational safety margin. The tool trusts these inputs.
+   Without them, candidate data requires signatures from keys already signing
+   current data. Never infer propagation from a file timestamp.
+3. Keep the old DNSKEY until old signed data has drained from caches. All
+   DNSKEY removals require separate manual review. For key signing key (KSK)
+   changes, verify parent DS publication and expiry of old cached DS records
+   independently. Never automate retirement on the basis of this check.
+
+Scope: single-algorithm zones with SHA-256 or SHA-384 parent DS records.
+Every supplied DS must match a published key. At least one matching key must
+validate the apex DNSKEY set. The tool checks signature coverage of signed
+data, skipping delegation NS and glue. It does not prove denial-chain
+completeness, check every cached trust path, query servers, sign, publish,
+or reload. Run the signer's full zone verification and Ferman's `-check`
+before deployment. An expired live zone requires a separate recovery process.
+
+Timing follows the prepublication model in [RFC 7583](https://www.rfc-editor.org/rfc/rfc7583).
+[RFC 7344](https://www.rfc-editor.org/rfc/rfc7344) and
+[RFC 8078](https://www.rfc-editor.org/rfc/rfc8078) describe parent coordination
+via CDS/CDNSKEY. Ferman serves those records but does not change the parent DS.
+
+### Serving signed zones
+
 For clients that set the DO bit, every answer from a signed zone comes with
 its RRSIG records, referrals to a signed child carry the signed DS, and a
 DS query is answered by the parent zone, even when Ferman also serves the
