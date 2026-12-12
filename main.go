@@ -1,8 +1,9 @@
 // Ferman DNS - a small authoritative-only DNS server.
 //
 // One static binary, no dependencies outside the Go standard library.
-// Serves RFC 1035 zone files over UDP and TCP. No recursion, no caching,
-// no DNSSEC, no zone transfers. See README.md.
+// Serves RFC 1035 zone files over UDP and TCP, including externally signed
+// DNSSEC zones and zone transfers. No recursion or recursive caching.
+// See README.md.
 package main
 
 import (
