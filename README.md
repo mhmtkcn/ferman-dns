@@ -57,6 +57,35 @@ Not post-quantum yet: the DNSSEC algorithms in use today (RSA, ECDSA, Ed25519) a
 
 If you need any of those, use NSD or Knot DNS.
 
+## Standards and interoperability
+
+Ferman implements the authoritative-server subset of the DNS protocol. The
+following RFCs describe the behavior it implements or relies on. This is a
+feature-to-standard map, not a claim of complete RFC conformance or
+certification.
+
+| Area | IETF references | Ferman scope |
+|---|---|---|
+| DNS messages, zones and authority | [RFC 1034](https://www.rfc-editor.org/info/rfc1034), [RFC 1035](https://www.rfc-editor.org/info/rfc1035), [RFC 2181](https://www.rfc-editor.org/info/rfc2181) | Authoritative answers, delegations, zone files, UDP and TCP; no recursion |
+| Negative answers and wildcards | [RFC 2308](https://www.rfc-editor.org/info/rfc2308), [RFC 4592](https://www.rfc-editor.org/info/rfc4592) | Negative responses with the SOA and wildcard processing |
+| Generic record types | [RFC 3597](https://www.rfc-editor.org/info/rfc3597) | Generic record syntax for types not recognized by name |
+| EDNS and TCP transport | [RFC 6891](https://www.rfc-editor.org/info/rfc6891), [RFC 7766](https://www.rfc-editor.org/info/rfc7766) | EDNS0, truncation and TCP queries |
+| Minimal ANY responses | [RFC 8482](https://www.rfc-editor.org/info/rfc8482) | Minimal responses to ANY queries |
+| DNSSEC authoritative responses | [RFC 4033](https://www.rfc-editor.org/info/rfc4033), [RFC 4034](https://www.rfc-editor.org/info/rfc4034), [RFC 4035](https://www.rfc-editor.org/info/rfc4035), [RFC 5155](https://www.rfc-editor.org/info/rfc5155), [RFC 3225](https://www.rfc-editor.org/info/rfc3225) | Serves externally signed zones and denial-of-existence records; does not sign zones or validate signatures |
+| DNSSEC operational guidance | [RFC 9276](https://www.rfc-editor.org/info/rfc9276), [RFC 9364](https://www.rfc-editor.org/info/rfc9364) | NSEC3 configuration guidance and DNSSEC best current practice |
+| Zone transfers and notifications | [RFC 5936](https://www.rfc-editor.org/info/rfc5936), [RFC 1996](https://www.rfc-editor.org/info/rfc1996), [RFC 8945](https://www.rfc-editor.org/info/rfc8945) | AXFR, outgoing NOTIFY, and TSIG using HMAC-SHA256 or HMAC-SHA512 |
+| Server identification | [RFC 5001](https://www.rfc-editor.org/info/rfc5001), [RFC 4892](https://www.rfc-editor.org/info/rfc4892) | NSID and server identifier queries |
+
+IXFR ([RFC 1995](https://www.rfc-editor.org/info/rfc1995)) and dynamic updates
+([RFC 2136](https://www.rfc-editor.org/info/rfc2136)) are intentionally out of
+scope, as are recursive resolution and DNSSEC signing.
+
+The functional checks are in `tests/run.sh`; additional interoperability
+checks against NSD and Unbound are documented in the [Test](#test) section.
+Consult the linked RFCs, including their updates and errata, when evaluating
+protocol requirements. External interoperability testing is not equivalent
+to an independent, exhaustive standards-conformance assessment.
+
 ## Build
 
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ferman .
