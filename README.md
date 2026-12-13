@@ -9,6 +9,11 @@ A ferman was an Ottoman sultan's written decree: the final word, which nobody
 down the chain could overrule. An authoritative DNS answer is the same thing
 for a domain.
 
+> **Before production use.** Use this software at your own risk. We
+> recommend testing each release in a staging environment that mirrors
+> production. In particular, check zone transfers, DNSSEC signatures and
+> responses to queries.
+
 ## Post-quantum status
 
 **Post-quantum ready.** Ferman uses no public-key cryptography of its own: zone-transfer signing (TSIG) uses shared-secret HMAC-SHA256 or HMAC-SHA512, which a quantum computer cannot meaningfully weaken. DNSSEC zones signed elsewhere are served without Ferman ever reading the signature algorithm, so zones signed with a post-quantum algorithm will be served unchanged once one is standardized.
