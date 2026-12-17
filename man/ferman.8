@@ -42,6 +42,9 @@ than once. Default: nobody.
 Secondary server sent a NOTIFY at startup and whenever a reload changes a
 zone's serial. May be given more than once.
 .TP
+.BI \-tsig-file " file"
+Private regular file (mode 0600 or 0400) containing [algorithm:]name:base64secret. Preferred over command-line secrets.
+.TP
 .BI \-tsig " [algorithm:]name:base64secret"
 TSIG key (RFC 8945). The algorithm is hmac-sha256 (the default) or
 hmac-sha512. NOTIFY messages are signed with it, and AXFR requests must be

@@ -1623,6 +1623,7 @@ func main() {
 	var allowXfr, notify listFlag
 	flag.Var(&allowXfr, "allow-transfer", "network allowed to fetch zones with AXFR over TCP, as a CIDR; repeatable (default: nobody)")
 	flag.Var(&notify, "notify", "secondary server to send NOTIFY to when a zone changes, ADDR or ADDR:PORT; repeatable")
+	tsigFile := flag.String("tsig-file", "", "private TSIG key file containing [ALGORITHM:]NAME:BASE64SECRET (preferred)")
 	tsig := flag.String("tsig", "", "[ALGORITHM:]NAME:BASE64SECRET: sign NOTIFY and require signed AXFR requests; hmac-sha256 (default) or hmac-sha512")
 	rate := flag.Float64("rrl", 20, "UDP responses per second per client network and answer (response rate limiting); 0 turns it off")
 	slip := flag.Int("rrl-slip", 2, "over the limit, send every Nth response truncated (so real clients retry over TCP) and drop the rest; 0 drops all")
@@ -1664,10 +1665,20 @@ func main() {
 		}
 		xfr.notify = append(xfr.notify, n)
 	}
-	if *tsig != "" {
-		k, err := parseTSIG(*tsig)
+	if *tsig != "" && *tsigFile != "" {
+		log.Fatal("use either -tsig-file or -tsig, not both")
+	}
+	if *tsig != "" || *tsigFile != "" {
+		var k *tsigKey
+		var err error
+		if *tsigFile != "" {
+			k, err = readTSIGFile(*tsigFile)
+		} else {
+			log.Print("warning: -tsig exposes the key in process arguments; use -tsig-file instead")
+			k, err = parseTSIG(*tsig)
+		}
 		if err != nil {
-			log.Fatalf("-tsig: %v", err)
+			log.Fatal("TSIG configuration invalid: ", err)
 		}
 		xfr.key = k
 	}
