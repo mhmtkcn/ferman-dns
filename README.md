@@ -95,7 +95,7 @@ to an independent, exhaustive standards-conformance assessment.
 
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ferman .
 
-Needs Go 1.25 or newer. Cross-compile for ARM servers with `GOARCH=arm64`.
+Needs Go 1.27.5 or newer. Cross-compile for ARM servers with `GOARCH=arm64`.
 
 ## Install
 
