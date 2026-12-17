@@ -143,7 +143,8 @@ After editing a zone, bump the SOA serial and run:
     -listen ADDR   address to listen on, repeatable (default ":53")
     -allow-transfer CIDR   who may fetch zones with AXFR (repeatable; default nobody)
     -notify ADDR   secondary to notify when a zone changes (repeatable)
-    -tsig [ALG:]NAME:SECRET  TSIG key for NOTIFY and AXFR (hmac-sha256, or hmac-sha512)
+    -tsig-file FILE  private TSIG key file (preferred)
+    -tsig [ALG:]NAME:SECRET  legacy command-line TSIG key
     -rrl N         UDP answers per second per client network and answer (default 20, 0 = off)
     -rrl-slip N    over the limit, send every Nth answer truncated, drop the rest (default 2)
     -rescan DUR    how often to look for new local addresses (default 5s)
@@ -164,19 +165,20 @@ Ferman can be the hidden primary behind NSD, Knot, BIND or a secondary DNS
 provider:
 
     ferman -allow-transfer 203.0.113.0/24 -notify 203.0.113.53 \
-           -tsig xfr-key:$(cat /etc/ferman/xfr.secret)
+           -tsig-file /etc/ferman/xfr.secret
 
 - `-allow-transfer CIDR` (repeatable): who may fetch zones with AXFR, over
   TCP only. Nobody, unless you say so.
 - `-notify ADDR[:PORT]` (repeatable): sent a NOTIFY at startup and whenever
   a reload changes a zone's serial, so secondaries fetch it in seconds.
-- `-tsig [ALGORITHM:]NAME:BASE64SECRET`: NOTIFY is signed, and an AXFR
+- `-tsig-file FILE`: private regular file containing one line in the format
+  `[ALGORITHM:]NAME:BASE64SECRET` (mode 0600 or 0400; no symlink). NOTIFY is signed, and an AXFR
   request without a valid signature is refused even from an allowed
   address. The algorithm is `hmac-sha256` (the default) or `hmac-sha512`,
   and a request signed with the other one is refused too. Make a secret
   with `openssl rand -base64 32` (64 for SHA-512). Note that command-line
-  flags are visible to local users in `ps`; on shared hosts, put the
-  service's flags in a root-only drop-in.
+  flags are visible to local users in `ps`; the legacy `-tsig` flag is
+  retained for compatibility but emits a warning. Use the private key file instead.
 
 Bump the SOA serial on every change, as with any primary.
 

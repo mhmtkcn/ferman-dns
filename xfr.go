@@ -10,11 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"log"
 	"net"
 	"net/netip"
+	"os"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -50,6 +53,32 @@ type tsigKey struct {
 	alg    []byte // wire-format algorithm name
 	algTxt string
 	hash   func() hash.Hash
+}
+
+// readTSIGFile reads a private regular file without following a final symlink.
+func readTSIGFile(path string) (*tsigKey, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	owner, ok := st.Sys().(*syscall.Stat_t)
+	if !ok || (owner.Uid != 0 && owner.Uid != uint32(os.Geteuid())) || !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("TSIG key file must be a private regular file (0600 or 0400)")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > 4096 {
+		return nil, errors.New("TSIG key file too large")
+	}
+	return parseTSIG(strings.TrimSpace(string(b)))
 }
 
 // parseTSIG reads [ALGORITHM:]NAME:BASE64SECRET. The algorithm defaults to
