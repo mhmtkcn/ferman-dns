@@ -272,7 +272,7 @@ func (k *tsigKey) verify(msg []byte, now time.Time) ([]byte, error) {
 		return nil, fmt.Errorf("algorithm is not %s", k.algTxt)
 	}
 	want := k.mac(t.withoutCount, tsigVars(t.keyName, k.alg, t.timeSigned, t.fudge, t.err, t.other))
-	if len(t.mac) < max(16, len(want)/2) || !hmac.Equal(t.mac, want[:len(t.mac)]) {
+	if len(t.mac) > len(want) || len(t.mac) < max(16, len(want)/2) || !hmac.Equal(t.mac, want[:len(t.mac)]) {
 		return nil, errors.New("bad signature")
 	}
 	if d := now.Unix() - int64(t.timeSigned); d > int64(t.fudge) || -d > int64(t.fudge) {
