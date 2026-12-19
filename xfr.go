@@ -155,7 +155,7 @@ func readName(msg []byte, off int) (string, []byte, int, bool) {
 			off++
 			break
 		}
-		if l > 63 || off+1+l > len(msg) {
+		if l > 63 || off+1+l > len(msg) || off+1+l-st > 254 { // 255 with the root label
 			return "", nil, 0, false
 		}
 		sb.Write(bytes.ToLower(msg[off+1 : off+1+l]))
@@ -167,6 +167,20 @@ func readName(msg []byte, off int) (string, []byte, int, bool) {
 		n = "."
 	}
 	return n, bytes.ToLower(msg[st:off]), off, true
+}
+
+// printable makes a name from the network safe to log: anything but plain
+// visible ASCII becomes \DDD, as in a zone file (RFC 1035 5.1).
+func printable(name string) string {
+	var sb strings.Builder
+	for i := 0; i < len(name); i++ {
+		if c := name[i]; c <= ' ' || c > '~' || c == '\\' {
+			fmt.Fprintf(&sb, "\\%03d", c)
+		} else {
+			sb.WriteByte(c)
+		}
+	}
+	return sb.String()
 }
 
 // findTSIG returns the TSIG record if it is the last record of the message.
@@ -267,7 +281,7 @@ func (k *tsigKey) verify(msg []byte, now time.Time) ([]byte, error) {
 	case !ok:
 		return nil, errors.New("not signed")
 	case t.keyName != k.name:
-		return nil, fmt.Errorf("unknown key %s", t.keyName)
+		return nil, fmt.Errorf("unknown key %s", printable(t.keyName))
 	case !bytes.EqualFold(t.alg, k.alg):
 		return nil, fmt.Errorf("algorithm is not %s", k.algTxt)
 	}
@@ -329,7 +343,7 @@ func axfr(zs zoneSet, msg []byte, client netip.Addr) [][]byte {
 	}
 	qend := off + 4
 	refuse := func(rcode int, why string) [][]byte {
-		log.Printf("AXFR of %s refused for %s: %s", qname, client, why)
+		log.Printf("AXFR of %s refused for %s: %s", printable(qname), client, why)
 		out := append([]byte(nil), msg[:qend]...)
 		binary.BigEndian.PutUint16(out[2:], 0x8000|uint16(rcode))
 		for i := 6; i < 12; i++ {

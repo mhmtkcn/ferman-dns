@@ -4,6 +4,14 @@ All notable changes to Ferman DNS are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions
 follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Security
+- Response rate limiting can no longer be avoided by varying the query. NODATA answers share one budget per zone, names under a delegation or wildcard share that delegation's or wildcard's budget, and all types at a CNAME share one
+- All UDP answers to one client network are limited to 50 times `-rrl`, 1000 per second by default
+- One client network can hold at most 32 of the 512 TCP connections, and 32 are kept for `-allow-transfer` clients
+- Names from refused AXFR requests are escaped in the log, and names longer than 255 bytes are rejected
+
 ## [0.8.0] - 2026-12-05
 
 ### Added
