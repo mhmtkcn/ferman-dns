@@ -1237,7 +1237,58 @@ func serveUDP(c *net.UDPConn) {
 	}
 }
 
-var tcpSlots = make(chan struct{}, 512) // max concurrent TCP connections
+const (
+	tcpMaxConns  = 512 // concurrent TCP connections
+	tcpMaxPerNet = 32  // of those, from one client network
+	tcpReserved  = 32  // of those, kept for -allow-transfer clients
+)
+
+// tcpPool counts open TCP connections, so that one client network cannot
+// take them all and secondaries still get in when the rest are in use.
+type tcpPool struct {
+	mu    sync.Mutex
+	total int
+	nets  map[netip.Prefix]int
+}
+
+var tcpConns = &tcpPool{nets: map[netip.Prefix]int{}}
+
+func (p *tcpPool) acquire(client netip.Addr) bool {
+	limit := tcpMaxConns
+	if !xfr.allowed(client) {
+		limit -= tcpReserved
+	}
+	n := clientNet(client)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.total >= limit || p.nets[n] >= tcpMaxPerNet {
+		return false
+	}
+	p.total++
+	p.nets[n]++
+	return true
+}
+
+func (p *tcpPool) release(client netip.Addr) {
+	n := clientNet(client)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.total--
+	if p.nets[n]--; p.nets[n] == 0 {
+		delete(p.nets, n)
+	}
+}
+
+// clientNet is the network a client's limits are counted for.
+func clientNet(a netip.Addr) netip.Prefix {
+	a = a.Unmap().WithZone("")
+	bits := 56
+	if a.Is4() {
+		bits = 24
+	}
+	n, _ := a.Prefix(bits)
+	return n
+}
 
 func serveTCP(l net.Listener) {
 	for {
@@ -1249,19 +1300,20 @@ func serveTCP(l net.Listener) {
 			time.Sleep(50 * time.Millisecond)
 			continue
 		}
-		select {
-		case tcpSlots <- struct{}{}:
-			go func() {
-				defer func() { c.Close(); <-tcpSlots }()
-				tcpConn(c)
-			}()
-		default:
+		remote, _ := netip.ParseAddrPort(c.RemoteAddr().String())
+		client := remote.Addr()
+		if !tcpConns.acquire(client) {
 			c.Close()
+			continue
 		}
+		go func() {
+			defer func() { c.Close(); tcpConns.release(client) }()
+			tcpConn(c, client)
+		}()
 	}
 }
 
-func tcpConn(c net.Conn) {
+func tcpConn(c net.Conn, client netip.Addr) {
 	var lb [2]byte
 	for i := 0; i < 100; i++ {
 		c.SetDeadline(time.Now().Add(5 * time.Second))
@@ -1273,8 +1325,7 @@ func tcpConn(c net.Conn) {
 			return
 		}
 		if len(xfr.allow) > 0 {
-			client, _ := netip.ParseAddrPort(c.RemoteAddr().String())
-			if msgs := axfr(*current.Load(), msg, client.Addr()); msgs != nil {
+			if msgs := axfr(*current.Load(), msg, client); msgs != nil {
 				for _, m := range msgs {
 					c.SetDeadline(time.Now().Add(30 * time.Second))
 					out := binary.BigEndian.AppendUint16(make([]byte, 0, len(m)+2), uint16(len(m)))
@@ -1363,11 +1414,11 @@ func (c *counters) report() {
 // rrl is response rate limiting for UDP, in the spirit of BIND and NSD: an
 // authoritative server must not become an amplifier for spoofed queries.
 // Responses are counted per client network (/24 or /56) and per kind of
-// answer: the name and type for answers, the zone for NXDOMAIN (so random
-// subdomains share one budget), and one bucket for errors. Over the limit,
-// every slip-th response goes out empty with TC set, so a real resolver
-// retries over TCP, which cannot be spoofed; the rest are dropped. TCP is
-// never limited.
+// answer (see answerKind), so a flood cannot get a new budget by varying the
+// query, and all kinds together are held to rrlTotal times the rate. Over
+// the limit, every slip-th response goes out empty with TC set, so a real
+// resolver retries over TCP, which cannot be spoofed; the rest are dropped.
+// TCP is never limited.
 type rrl struct {
 	rate             float64 // responses per second per bucket; 0 is off
 	slip             int
@@ -1386,7 +1437,10 @@ type bucket struct {
 	over   int
 }
 
-const rrlMaxBuckets = 4096 // per shard
+const (
+	rrlMaxBuckets = 4096 // per shard
+	rrlTotal      = 50   // all answers to one client network, as a multiple of the rate
+)
 
 var limiter = &rrl{}
 
@@ -1394,35 +1448,15 @@ func (l *rrl) check(client netip.Addr, resp []byte) []byte {
 	if l.rate <= 0 || len(resp) < 12 {
 		return resp
 	}
-	key, ok := rrlKey(client, resp)
+	kind, ok := rrlKind(resp)
 	if !ok {
 		return resp
 	}
-	h := uint32(2166136261)
-	for i := 0; i < len(key); i++ {
-		h = (h ^ uint32(key[i])) * 16777619
-	}
-	sh := &l.shards[h%uint32(len(l.shards))]
-	now := time.Now()
-	sh.mu.Lock()
-	if sh.m == nil || len(sh.m) >= rrlMaxBuckets {
-		sh.m = make(map[string]*bucket, 64) // crude, bounded: start over
-	}
-	b := sh.m[key]
-	if b == nil {
-		b = &bucket{tokens: l.rate, last: now}
-		sh.m[key] = b
-	}
-	b.tokens = min(l.rate, b.tokens+now.Sub(b.last).Seconds()*l.rate)
-	b.last = now
-	allow := b.tokens >= 1
+	cnet := clientNet(client).String()
+	allow, over := l.take(cnet+"|"+kind, l.rate)
 	if allow {
-		b.tokens--
-	} else {
-		b.over++
+		allow, over = l.take(cnet, l.rate*rrlTotal)
 	}
-	over := b.over
-	sh.mu.Unlock()
 	if allow {
 		return resp
 	}
@@ -1434,14 +1468,43 @@ func (l *rrl) check(client netip.Addr, resp []byte) []byte {
 	return nil
 }
 
-// rrlKey describes who asked and what kind of answer they got.
-func rrlKey(client netip.Addr, resp []byte) (string, bool) {
-	var cnet netip.Prefix
-	if client = client.Unmap(); client.Is4() {
-		cnet, _ = client.Prefix(24)
-	} else {
-		cnet, _ = client.Prefix(56)
+// take spends one token from the bucket for key, which refills at rate. It
+// also returns how many responses the bucket has refused.
+func (l *rrl) take(key string, rate float64) (bool, int) {
+	h := uint32(2166136261)
+	for i := 0; i < len(key); i++ {
+		h = (h ^ uint32(key[i])) * 16777619
 	}
+	sh := &l.shards[h%uint32(len(l.shards))]
+	now := time.Now()
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	if sh.m == nil {
+		sh.m = make(map[string]*bucket, 64)
+	}
+	b := sh.m[key]
+	if b == nil {
+		if len(sh.m) >= rrlMaxBuckets {
+			for k := range sh.m { // map order is random: drop any one
+				delete(sh.m, k)
+				break
+			}
+		}
+		b = &bucket{tokens: rate, last: now}
+		sh.m[key] = b
+	}
+	b.tokens = min(rate, b.tokens+now.Sub(b.last).Seconds()*rate)
+	b.last = now
+	if b.tokens >= 1 {
+		b.tokens--
+		return true, b.over
+	}
+	b.over++
+	return false, b.over
+}
+
+// rrlKind describes what kind of answer a response is.
+func rrlKind(resp []byte) (string, bool) {
 	if binary.BigEndian.Uint16(resp[4:]) != 1 {
 		return "", false
 	}
@@ -1451,24 +1514,56 @@ func rrlKey(client netip.Addr, resp []byte) (string, bool) {
 		if l&0xC0 != 0 || off+1+l > len(resp) {
 			return "", false
 		}
-		name = append(append(name, bytes.ToLower(resp[off+1:off+1+l])...), '.')
+		// A dot inside a label becomes 0, as in handle, so both see the same name.
+		label := bytes.ReplaceAll(resp[off+1:off+1+l], []byte{'.'}, []byte{0})
+		name = append(append(name, bytes.ToLower(label)...), '.')
 		off += 1 + l
 	}
 	if off+5 > len(resp) {
 		return "", false
 	}
-	qtype := resp[off+1 : off+3]
-	switch rc := resp[3] & 0xF; {
-	case rc == rcNXDomain:
-		apex := "?"
-		if z := findZone(*current.Load(), string(name)); z != nil {
-			apex = z.apex
-		}
-		return cnet.String() + "|nx|" + apex, true
-	case rc != rcNoError:
-		return cnet.String() + "|err", true
+	qname := string(name)
+	if qname == "" {
+		qname = "."
 	}
-	return cnet.String() + "|" + string(name) + "|" + string(qtype), true
+	z := findZone(*current.Load(), qname)
+	switch rc := resp[3] & 0xF; {
+	case rc != rcNoError && rc != rcNXDomain:
+		return "err", true
+	case z == nil || binary.BigEndian.Uint16(resp[off+3:]) == classCH:
+		return "other", true
+	case rc == rcNXDomain:
+		return "nx|" + z.apex, true
+	}
+	return z.answerKind(qname, binary.BigEndian.Uint16(resp[off+1:])), true
+}
+
+// answerKind groups the NOERROR answers of a zone for rate limiting. The
+// client picks the name and type, so they only count where the zone has such
+// a record: names below a delegation or a wildcard count as that delegation
+// or wildcard, every type at a CNAME counts as the CNAME, and all NODATA
+// answers of a zone count as one.
+func (z *zone) answerKind(name string, qtype uint16) string {
+	if cut := z.findCut(name); cut != "" && !(cut == name && qtype == typeDS) {
+		return "ref|" + cut
+	}
+	if !z.nodes[name] {
+		ce := parent(name)
+		for !z.nodes[ce] {
+			ce = parent(ce)
+		}
+		if name = "*." + ce; ce == "." {
+			name = "*."
+		}
+	}
+	sets := z.recs[name]
+	switch {
+	case len(sets[typeCNAME]) > 0:
+		return "cname|" + name
+	case len(sets[qtype]) > 0, qtype == typeANY && len(sets) > 0, qtype == typeRRSIG && len(z.sigs[name]) > 0:
+		return fmt.Sprintf("%s|%d", name, qtype)
+	}
+	return "nodata|" + z.apex
 }
 
 // truncatedOnly keeps the header and question of a response, sets TC and

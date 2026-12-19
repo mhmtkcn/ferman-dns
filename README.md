@@ -294,11 +294,16 @@ every negative answer, so use 0 extra iterations, as RFC 9276 recommends.
 
 A spoofed 60-byte query can buy a 500-byte answer aimed at someone else.
 Ferman limits UDP answers to 20 per second (`-rrl`) for each client network
-(/24 or /56) and each answer: the same name and type, the same zone's
-NXDOMAINs (so a random-subdomain flood shares one budget), or errors. Over
-the limit, every second answer (`-rrl-slip`) goes back empty with the TC
+(/24 or /56) and each kind of answer, and all answers to one network to 50
+times that. A flood can't get a new budget by varying the query: a zone's
+NXDOMAINs share one, and so do its NODATA answers, the names under one
+delegation or wildcard, all types at a CNAME, and errors. Over the limit, every second answer (`-rrl-slip`) goes back empty with the TC
 bit set, so a real resolver retries over TCP, which can't be spoofed; the
-rest are dropped. TCP is never limited. `-rrl 0` turns it off.
+rest are dropped. TCP answers are never limited. `-rrl 0` turns it off.
+
+Ferman holds up to 512 TCP connections, at most 32 of them from one client
+network (/24 or /56). 32 are kept for `-allow-transfer` clients, so
+secondaries still get in when the rest are in use.
 
 ## Which node answered?
 

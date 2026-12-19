@@ -53,8 +53,9 @@ signed with it, with the same algorithm.
 .BI \-rrl " n"
 Response rate limiting: UDP answers per second for each client network
 (/24 for IPv4, /56 for IPv6) and each kind of answer (the same name and
-type, NXDOMAIN in the same zone, or an error). Default: 20. 0 turns it off.
-TCP is never limited.
+type, names under the same wildcard or delegation, NXDOMAIN or NODATA in the
+same zone, or an error). All answers to one network together are limited to 50
+times this. Default: 20. 0 turns it off. TCP answers are never limited.
 .TP
 .BI \-rrl\-slip " n"
 Over the limit, send every
