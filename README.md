@@ -342,3 +342,7 @@ time are picked up, and the counters.
 ## License
 
 BSD 3-Clause. See LICENSE.
+
+## Project information
+
+Project overview: [Ferman DNS](https://mehmet.akcin.net/tools/ferman/), an open-source project by [Mehmet Akcin](https://mehmet.akcin.net/).
