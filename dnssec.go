@@ -192,6 +192,19 @@ func (z *zone) addSig(r rr) bool {
 // indexDNSSEC prepares a signed zone for answering: notes that it is signed
 // and sorts the NSEC and NSEC3 chains used for denial of existence.
 func (z *zone) indexDNSSEC() error {
+	// Enforce RFC 9276 at zone load.
+	// Never accept a chain whose parameters require attacker-triggered
+	// repeated hashing on the synchronous UDP query path.
+	for _, p := range z.recs[z.apex][typeNSEC3PARAM] {
+		if len(p.data) < 5 || binary.BigEndian.Uint16(p.data[2:4]) != 0 {
+			return fmt.Errorf("%s: NSEC3PARAM must use zero extra iterations (RFC 9276)", z.apex)
+		}
+	}
+	for _, n := range z.nsec3 {
+		if len(n.data) < 5 || binary.BigEndian.Uint16(n.data[2:4]) != 0 {
+			return fmt.Errorf("%s: NSEC3 must use zero extra iterations (RFC 9276)", n.name)
+		}
+	}
 	z.signed = len(z.recs[z.apex][typeDNSKEY]) > 0
 	for name, sets := range z.recs {
 		if len(sets[typeNSEC]) > 0 {

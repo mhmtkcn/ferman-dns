@@ -288,7 +288,7 @@ ones, with no change to Ferman.
 Two things to know. Signed zone files can only hold the record types Ferman
 reads (listed above): signers print the types they know by name, so a
 signed zone with, say, HTTPS or TLSA records won't load yet. And NSEC3 owner names are hashed for
-every negative answer, so use 0 extra iterations, as RFC 9276 recommends.
+every negative answer. Ferman rejects signed zones using nonzero NSEC3 extra iterations (RFC 9276); re-sign with zero iterations before loading or reloading.
 
 ## Rate limiting
 
